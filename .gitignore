@@ -1,6 +1,7 @@
-# 本机链接指向集中维护的 AI 文档
+# 本机 NTFS 硬链接/目录联接指向集中维护的 AI 文档；不提交本机引用
 /AGENTS.md
 /.claude
+/PROJECT_MAP.md
 
 # 编辑器和本地构建产物
 /.idea/
