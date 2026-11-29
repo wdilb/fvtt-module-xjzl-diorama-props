@@ -1,7 +1,11 @@
-# 本机 NTFS 硬链接/目录联接指向集中维护的 AI 文档；不提交本机引用
+# 集中维护的 AI 文档通过本机链接引用
 /AGENTS.md
 /.claude
 /PROJECT_MAP.md
+
+# 本地过程文档。正式开发计划随仓库维护
+/docs/*
+!/docs/DEVELOPMENT_PLAN.md
 
 # 编辑器和本地构建产物
 /.idea/
