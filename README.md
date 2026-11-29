@@ -1,2 +1,5 @@
-# fvtt-module-xjzl-scene-props
-Foundry VTT V14 scene props add-on for Rutz Tactics View
+# 侠界之旅 · 立体场景道具
+
+面向 Foundry VTT V14 和 Rutz 战术视图的独立场景道具模组。目标是在现有战斗地图上摆放有体积的场景道具，支持开箱可用的预设和自定义贴图。
+
+当前仓库处于工程初始化阶段，运行方式和编辑入口将在首版实现后补充。

@@ -1,0 +1,10 @@
+# 本机链接指向集中维护的 AI 文档
+/AGENTS.md
+/.claude
+
+# 编辑器和本地构建产物
+/.idea/
+/.vscode/
+/node_modules/
+/dist/
+*.log

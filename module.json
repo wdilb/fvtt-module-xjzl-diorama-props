@@ -1,0 +1,21 @@
+{
+  "id": "xjzl-scene-props",
+  "title": "侠界之旅 · 立体场景道具",
+  "description": "面向 Rutz 战术视图的独立场景道具模组。目前为开发工程骨架。",
+  "version": "0.0.1",
+  "compatibility": {
+    "minimum": "14",
+    "maximum": "14"
+  },
+  "relationships": {
+    "requires": [
+      {
+        "id": "rutz-diorama",
+        "type": "module",
+        "compatibility": {
+          "minimum": "2.8.1"
+        }
+      }
+    ]
+  }
+}
