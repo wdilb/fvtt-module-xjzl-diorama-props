@@ -2,6 +2,13 @@
 export const MODULE_ID = "xjzl-diorama-props";
 export const RUTZ_MODULE_ID = "rutz-diorama";
 export const SUPPORTED_RUTZ_VERSION = "2.8.1";
+export const MANAGED_RUTZ_TILE_MODE = "panel";
+const ASSET_ROOT = `modules/${MODULE_ID}/resource`;
+export const TAVERN_WOOD_TOP_TEXTURE = `${ASSET_ROOT}/materials/tavern-wood-top.png`;
+export const TAVERN_WOOD_SIDE_TEXTURE = `${ASSET_ROOT}/materials/tavern-wood-side.png`;
+export const TAVERN_BENCH_TOP_TEXTURE = `${ASSET_ROOT}/materials/tavern-bench-top.png`;
+export const IRONBOUND_CRATE_SIDE_TEXTURE = `modules/${MODULE_ID}/resource/materials/ironbound-crate-side.png`;
+export const CARVED_COFFIN_TOP_TEXTURE = `modules/${MODULE_ID}/resource/materials/carved-stone-coffin-top.png`;
 
 /** 统一判断启用宏与渲染适配器使用的 Rutz 版本兼容性。 */
 export function checkRutzCompatibility(module = globalThis.game?.modules?.get?.(RUTZ_MODULE_ID)) {
@@ -11,17 +18,20 @@ export function checkRutzCompatibility(module = globalThis.game?.modules?.get?.(
   if (module.version !== SUPPORTED_RUTZ_VERSION) {
     return {
       compatible: false,
-      message: `立体箱体仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 ${module.version ?? "未知"}。`
+      message: `立体道具仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 ${module.version ?? "未知"}。`
     };
   }
   return { compatible: true, message: "" };
 }
 
+/** 新道具的外观初值；height 使用 Rutz 渲染空间单位，1 个单位等于一格宽。 */
 export const DEFAULT_APPEARANCE = Object.freeze({
   version: 1,
   enabled: true,
   shape: "beveled-box",
-  height: 0.9,
+  modelAspectRatio: 1,
+  footprintScale: 1,
+  height: 1,
   bevel: 0.08,
   topColor: "#b7834d",
   sideColor: "#68452f",
@@ -31,20 +41,49 @@ export const DEFAULT_APPEARANCE = Object.freeze({
 
 const COLOR_PATTERN = /^#[\da-f]{6}$/i;
 
-/** 只接受当前样机支持的参数，并把数值限制在可稳定绘制的范围内。 */
+const SUPPORTED_SHAPES = new Set([
+  "beveled-box",
+  "sealed-jar",
+  "stone-coffin",
+  "wooden-square-table",
+  "wooden-stool",
+  "bamboo-planter",
+  "stone-well",
+  "wooden-training-dummy"
+]);
+
+const SHAPE_DEFAULTS = Object.freeze({
+  "stone-coffin": { aspect: 2.4, scale: 1.8 },
+  "sealed-jar": { aspect: 1, scale: 0.72 },
+  "wooden-square-table": { aspect: 1, scale: 0.92 },
+  "wooden-stool": { aspect: 1, scale: 0.92 },
+  "bamboo-planter": { aspect: 1, scale: 0.9 },
+  "stone-well": { aspect: 1, scale: 0.92 },
+  "wooden-training-dummy": { aspect: 1, scale: 0.9 }
+});
+
+/** 校验外观参数并保留自定义材质与摆放数据。 */
 export function normalizeAppearance(source = {}) {
   const height = Number(source.height);
   const bevel = Number(source.bevel);
+  const shape = SUPPORTED_SHAPES.has(source.shape) ? source.shape : DEFAULT_APPEARANCE.shape;
+  const shapeDefaults = SHAPE_DEFAULTS[shape] ?? { aspect: 1, scale: 1 };
+  const modelAspectRatio = Number(source.modelAspectRatio);
+  const footprintScale = Number(source.footprintScale);
+  const topTexture = normalizeTexturePath(source.topTexture);
+  const sideTexture = normalizeTexturePath(source.sideTexture);
   return {
     version: 1,
     enabled: source.enabled !== false,
-    shape: source.shape === "beveled-box" ? source.shape : DEFAULT_APPEARANCE.shape,
+    shape,
+    modelAspectRatio: Number.isFinite(modelAspectRatio) ? Math.min(4, Math.max(0.25, modelAspectRatio)) : shapeDefaults.aspect,
+    footprintScale: Number.isFinite(footprintScale) ? Math.min(2, Math.max(0.1, footprintScale)) : shapeDefaults.scale,
     height: Number.isFinite(height) ? Math.min(4, Math.max(0.05, height)) : DEFAULT_APPEARANCE.height,
     bevel: Number.isFinite(bevel) ? Math.min(0.2, Math.max(0, bevel)) : DEFAULT_APPEARANCE.bevel,
     topColor: COLOR_PATTERN.test(source.topColor) ? source.topColor : DEFAULT_APPEARANCE.topColor,
     sideColor: COLOR_PATTERN.test(source.sideColor) ? source.sideColor : DEFAULT_APPEARANCE.sideColor,
-    topTexture: normalizeTexturePath(source.topTexture),
-    sideTexture: normalizeTexturePath(source.sideTexture)
+    topTexture,
+    sideTexture
   };
 }
 
@@ -71,32 +110,39 @@ function asTileDocument(tile) {
 }
 
 /**
- * 启用一个图块的箱体样机。保存外观参数，并将 Rutz 显示模式设为 2D，避免原 Tile 图片与几何重叠。
- * 重复调用可作为重新应用；初次记录的 Rutz 显示值会保留，供停用时安全恢复。
+ * 启用一个立体道具图块。Rutz 设为仅 3D 与 panel 模式，扩展再过滤其原生立牌并绘制实体模型；panel 保留 Shift+滚轮精细旋转。
+ * 初次接管前的 Rutz 显示值和图块模式会保留，供停用时安全恢复。
  */
 export async function enableTile(tile, options = {}) {
   const compatibility = checkRutzCompatibility();
   if (!compatibility.compatible) {
-    const message = `无法启用立体箱体：${compatibility.message}原图块设置未修改。`;
+    const message = `无法启用立体道具：${compatibility.message}原图块设置未修改。`;
     globalThis.ui?.notifications?.error?.(message);
     throw new Error(message);
   }
   const doc = asTileDocument(tile);
   const current = doc.flags?.[MODULE_ID] ?? {};
-  const rutzDisplay = doc.flags?.[RUTZ_MODULE_ID]?.show;
-  const managed = current._managedRutzDisplay ?? {
-    wasSet: typeof rutzDisplay === "string",
-    value: typeof rutzDisplay === "string" ? rutzDisplay : null,
-    managedValue: "2d"
+  const rutzFlags = doc.flags?.[RUTZ_MODULE_ID] ?? {};
+  const rutzDisplay = rutzFlags.show;
+  const rutzTileMode = rutzFlags.tileMode;
+  const previousManaged = current._managedRutzDisplay ?? {};
+  const managed = {
+    wasSet: typeof previousManaged.wasSet === "boolean" ? previousManaged.wasSet : typeof rutzDisplay === "string",
+    value: Object.hasOwn(previousManaged, "value") ? previousManaged.value : (typeof rutzDisplay === "string" ? rutzDisplay : null),
+    managedValue: "3d",
+    tileModeWasSet: typeof previousManaged.tileModeWasSet === "boolean" ? previousManaged.tileModeWasSet : typeof rutzTileMode === "string",
+    tileModeValue: Object.hasOwn(previousManaged, "tileModeValue") ? previousManaged.tileModeValue : (typeof rutzTileMode === "string" ? rutzTileMode : null),
+    managedTileMode: MANAGED_RUTZ_TILE_MODE
   };
   const appearance = normalizeAppearance({ ...current, ...options, enabled: true });
   return doc.update({
     [`flags.${MODULE_ID}`]: { ...appearance, _managedRutzDisplay: managed },
-    [`flags.${RUTZ_MODULE_ID}.show`]: "2d"
+    [`flags.${RUTZ_MODULE_ID}.show`]: "3d",
+    [`flags.${RUTZ_MODULE_ID}.tileMode`]: MANAGED_RUTZ_TILE_MODE
   });
 }
 
-/** 停用箱体样机；仅当 Rutz 显示值仍由本模组管理时恢复原值。 */
+/** 停用立体道具；只恢复仍保持本模组所设值的 Rutz 显示模式和图块模式。 */
 export async function disableTile(tile) {
   const doc = asTileDocument(tile);
   const current = doc.flags?.[MODULE_ID];
@@ -104,9 +150,12 @@ export async function disableTile(tile) {
 
   const update = { [`flags.-=${MODULE_ID}`]: null };
   const managed = current._managedRutzDisplay;
-  const rutzDisplay = doc.flags?.[RUTZ_MODULE_ID]?.show;
-  if (managed?.managedValue === "2d" && rutzDisplay === "2d") {
+  const rutzFlags = doc.flags?.[RUTZ_MODULE_ID] ?? {};
+  if (managed?.managedValue === "3d" && rutzFlags.show === managed.managedValue) {
     update[managed.wasSet ? `flags.${RUTZ_MODULE_ID}.show` : `flags.${RUTZ_MODULE_ID}.-=show`] = managed.value;
+  }
+  if (managed?.managedTileMode === MANAGED_RUTZ_TILE_MODE && rutzFlags.tileMode === managed.managedTileMode) {
+    update[managed.tileModeWasSet ? `flags.${RUTZ_MODULE_ID}.tileMode` : `flags.${RUTZ_MODULE_ID}.-=tileMode`] = managed.tileModeValue;
   }
   return doc.update(update);
 }

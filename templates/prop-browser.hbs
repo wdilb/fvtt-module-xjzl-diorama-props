@@ -35,13 +35,80 @@
           </div>
         </div>
         <div class="xjzl-prop-preview-item">
-          <span class="xjzl-prop-preview-label">立体形状 · 顶/侧分色（不显示贴图）</span>
-          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="箱体立体形状与分色示意"
+          <span class="xjzl-prop-preview-label">立体形状 · 分色示意（不显示贴图）</span>
+          {{#if isSealedJar}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <polygon class="xjzl-prop-model-front" points="70,45 90,56 90,119 66,108 53,89 51,64"></polygon>
+            <polygon class="xjzl-prop-model-side" points="90,56 110,45 130,63 127,88 113,108 90,119"></polygon>
+            <polygon class="xjzl-prop-model-top" points="70,45 90,35 110,45 90,56"></polygon>
+            <polygon class="xjzl-prop-model-front" points="72,40 108,40 110,48 70,48"></polygon>
+          </svg>
+          {{else if isStoneCoffin}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <polygon class="xjzl-prop-model-front" points="54,78 90,98 90,121 58,103"></polygon>
+            <polygon class="xjzl-prop-model-side" points="90,98 126,77 122,102 90,121"></polygon>
+            <polygon class="xjzl-prop-model-top" points="50,57 78,42 130,58 124,79 90,98 56,79"></polygon>
+          </svg>
+          {{else if isWoodenSquareTable}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <polygon class="xjzl-prop-model-front" points="48,72 90,94 90,132 48,110"></polygon>
+            <polygon class="xjzl-prop-model-side" points="90,94 132,72 132,110 90,132"></polygon>
+            <polygon class="xjzl-prop-model-top" points="48,72 90,50 132,72 90,94"></polygon>
+            <polygon class="xjzl-prop-model-front" points="57,96 64,100 64,130 57,126"></polygon>
+            <polygon class="xjzl-prop-model-side" points="116,94 123,90 123,121 116,125"></polygon>
+            <polygon class="xjzl-prop-model-front" points="84,110 91,114 91,139 84,135"></polygon>
+          </svg>
+          {{else if isWoodenStool}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <polygon class="xjzl-prop-model-front" points="53,76 90,96 90,108 53,88"></polygon>
+            <polygon class="xjzl-prop-model-side" points="90,96 127,76 127,88 90,108"></polygon>
+            <polygon class="xjzl-prop-model-top" points="53,65 90,45 127,65 90,85"></polygon>
+            <polygon class="xjzl-prop-model-front" points="59,83 66,87 66,117 59,113"></polygon>
+            <polygon class="xjzl-prop-model-side" points="114,88 121,84 121,114 114,118"></polygon>
+            <polygon class="xjzl-prop-model-front" points="84,96 91,100 91,130 84,126"></polygon>
+            <polygon class="xjzl-prop-model-side" points="96,100 103,96 103,126 96,130"></polygon>
+          </svg>
+          {{else if isBambooPlanter}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <ellipse class="xjzl-prop-model-top" cx="90" cy="65" rx="42" ry="20"></ellipse>
+            <path class="xjzl-prop-model-front" d="M48 65 L53 103 Q90 132 127 103 L132 65 Q90 85 48 65Z"></path>
+            <path class="xjzl-prop-model-side" d="M48 65 Q90 87 132 65 L127 75 Q90 95 53 75Z"></path>
+            <path fill="#607a35" d="M88 68 L83 22 L88 17 L93 67Z M96 70 L108 29 L113 28 L100 74Z M82 70 L66 36 L70 32 L87 69Z"></path>
+            <path fill="#8fa34e" d="M87 40 Q68 22 61 30 Q73 41 87 44 M99 45 Q118 25 126 34 Q113 47 99 50 M85 55 Q66 44 59 53 Q73 62 86 60 M100 58 Q117 46 125 53 Q114 63 99 64"></path>
+          </svg>
+          {{else if isStoneWell}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <path class="xjzl-prop-model-side" d="M39 70 L90 96 L141 70 L141 104 L90 132 L39 104Z"></path>
+            <path class="xjzl-prop-model-top" d="M39 70 L90 44 L141 70 L90 97Z"></path>
+            <path fill="#282c2d" d="M59 70 L90 55 L121 70 L90 86Z"></path>
+            <path fill="none" stroke="var(--top-color)" stroke-width="8" d="M47 70 L90 49 L133 70 L90 92Z"></path>
+          </svg>
+          {{else if isWoodenTrainingDummy}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <polygon class="xjzl-prop-model-front" points="54,111 90,130 126,111 90,92"></polygon>
+            <polygon class="xjzl-prop-model-side" points="90,92 126,111 126,120 90,101"></polygon>
+            <polygon class="xjzl-prop-model-front" points="82,51 99,43 99,108 82,116"></polygon>
+            <polygon class="xjzl-prop-model-side" points="99,43 110,49 110,107 99,108"></polygon>
+            <polygon class="xjzl-prop-model-front" points="49,65 82,49 82,62 49,78"></polygon>
+            <polygon class="xjzl-prop-model-side" points="99,49 132,66 132,79 99,62"></polygon>
+            <polygon class="xjzl-prop-model-front" points="58,87 82,75 82,88 58,100"></polygon>
+            <polygon class="xjzl-prop-model-side" points="99,75 123,87 123,100 99,88"></polygon>
+          </svg>
+          {{else}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
             style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
             <polygon class="xjzl-prop-model-front" points="24,48 90,82 90,132 24,98"></polygon>
             <polygon class="xjzl-prop-model-side" points="90,82 156,48 156,98 90,132"></polygon>
             <polygon class="xjzl-prop-model-top" points="24,48 90,14 156,48 90,82"></polygon>
           </svg>
+          {{/if}}
         </div>
       </div>
       <p class="xjzl-prop-caption">应用到已有图块只更新立体外观，保留该图块的 2D 图片与摆放参数。</p>
@@ -49,11 +116,14 @@
 
     <section class="xjzl-prop-editor">
       <div class="xjzl-prop-editor-head">
-        <div><span class="eyebrow">外观参数</span><h2>箱体材质与高度</h2></div>
-        <label class="xjzl-prop-toggle"><input type="checkbox" name="enabled" {{#if enabled}}checked{{/if}}><span>启用立体箱体</span></label>
+        <div><span class="eyebrow">外观参数</span><h2>道具材质与高度</h2></div>
+        <label class="xjzl-prop-toggle"><input type="checkbox" name="enabled" {{#if enabled}}checked{{/if}}><span>启用立体道具</span></label>
       </div>
       <div class="xjzl-prop-controls">
-        <label class="xjzl-prop-field"><span>立体高度 <small>场景格</small></span><input type="number" name="height" min="0.05" max="4" step="0.05" value="{{appearance.height}}"></label>
+        <input type="hidden" name="shape" value="{{appearance.shape}}">
+        <input type="hidden" name="modelAspectRatio" value="{{appearance.modelAspectRatio}}">
+        <input type="hidden" name="footprintScale" value="{{appearance.footprintScale}}">
+        <label class="xjzl-prop-field"><span>立体高度 <small>Rutz 空间单位（1 = 一格宽）</small></span><input type="number" name="height" min="0.05" max="4" step="0.05" value="{{appearance.height}}"></label>
         <label class="xjzl-prop-field"><span>倒角</span><input type="number" name="bevel" min="0" max="0.2" step="0.01" value="{{appearance.bevel}}"></label>
         <label class="xjzl-prop-field"><span>无顶面贴图时的备用颜色</span><input type="color" name="topColor" value="{{appearance.topColor}}"></label>
         <label class="xjzl-prop-field"><span>无侧面贴图时的备用颜色</span><input type="color" name="sideColor" value="{{appearance.sideColor}}"></label>
@@ -61,7 +131,7 @@
         <label class="xjzl-prop-field texture"><span>侧面贴图 <small>优先显示；空缺或加载失败时用备用颜色</small></span><file-picker name="sideTexture" type="image" value="{{appearance.sideTexture}}"></file-picker></label>
       </div>
       {{#if rutzModeChanged}}
-      <label class="xjzl-prop-reapply"><input type="checkbox" name="reapplyRutz" {{#if reapplyRutz}}checked{{/if}}><span>重新接管 Rutz 显示模式（设为 2D 并恢复箱体绘制）</span></label>
+      <label class="xjzl-prop-reapply"><input type="checkbox" name="reapplyRutz" {{#if reapplyRutz}}checked{{/if}}><span>重新接管 Rutz 显示模式（设为仅 3D；立牌由本模组屏蔽）</span></label>
       {{/if}}
       {{#unless compatible}}<p class="xjzl-prop-warning">{{compatibilityMessage}} 请先匹配 Rutz 版本再应用外观。</p>{{/unless}}
       <output class="xjzl-prop-status" aria-live="polite">{{status}}</output>

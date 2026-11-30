@@ -1,4 +1,4 @@
-import { buildBeveledBox } from "./box-geometry.mjs";
+import { buildPropContactShadow, buildPropGeometry, fitPlacementToModel } from "./prop-geometry.mjs";
 import { checkRutzCompatibility, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
 import { openPropBrowser } from "./prop-browser.mjs";
 
@@ -15,17 +15,20 @@ layout(location=2) in vec2 a_uv;
 layout(location=3) in float a_surface;
 layout(location=4) in float a_shade;
 uniform mat4 u_vp;
+uniform mat4 u_lightVp;
 out vec4 v_color;
 out vec2 v_map;
 out vec2 v_uv;
 out float v_surface;
 out float v_shade;
+out vec4 v_light;
 void main() {
   v_color = a_color;
   v_map = a_position.xz;
   v_uv = a_uv;
   v_surface = a_surface;
   v_shade = a_shade;
+  v_light = u_lightVp * vec4(a_position, 1.0);
   gl_Position = u_vp * vec4(a_position, 1.0);
 }`;
 
@@ -36,25 +39,45 @@ in vec2 v_map;
 in vec2 v_uv;
 in float v_surface;
 in float v_shade;
+in vec4 v_light;
 uniform sampler2D u_vision;
 uniform sampler2D u_topTexture;
 uniform sampler2D u_sideTexture;
+uniform highp sampler2D u_shadow;
 uniform vec2 u_mapSize;
 uniform float u_visionOn;
 uniform float u_topTextureOn;
 uniform float u_sideTextureOn;
+uniform float u_shadowOn;
+uniform float u_shadowPass;
 out vec4 outColor;
+
+float shadowLight() {
+  vec3 p = v_light.xyz / v_light.w * 0.5 + 0.5;
+  if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) return 1.0;
+  vec2 texel = 1.0 / vec2(textureSize(u_shadow, 0));
+  float lit = 0.0;
+  for (int x = -1; x <= 1; x += 2) for (int y = -1; y <= 1; y += 2) {
+    float front = texture(u_shadow, p.xy + vec2(float(x), float(y)) * texel * 0.7).r;
+    lit += step(p.z - 0.0015, front);
+  }
+  return mix(0.74, 1.0, lit * 0.25);
+}
+
 void main() {
   if (u_visionOn > 0.5 && texture(u_vision, v_map / u_mapSize).r < 0.25) discard;
+  if (u_shadowPass > 0.5 && v_color.a < 0.6) discard;
   vec4 color = v_color;
   if (v_surface < 0.5 && u_topTextureOn > 0.5) {
     vec4 material = texture(u_topTexture, v_uv);
     color = vec4(material.rgb, material.a * v_color.a);
-  } else if (v_surface > 0.5 && u_sideTextureOn > 0.5) {
+  } else if (u_sideTextureOn > 0.5 && v_surface > 0.5 && v_surface < 1.5) {
     vec4 material = texture(u_sideTexture, v_uv);
     color = vec4(material.rgb * v_shade, material.a * v_color.a);
   }
   if (color.a < 0.02) discard;
+  if (u_shadowPass > 0.5 && color.a < 0.4) discard;
+  if (u_shadowOn > 0.5) color.rgb *= shadowLight();
   outColor = color;
 }`;
 
@@ -120,7 +143,7 @@ function createResources(renderer) {
     try {
       vao = gl.createVertexArray();
       buffer = gl.createBuffer();
-      if (!vao || !buffer) throw new Error("无法创建箱体顶点资源。");
+      if (!vao || !buffer) throw new Error("无法创建立体道具顶点资源。");
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.enableVertexAttribArray(0);
@@ -145,11 +168,15 @@ function createResources(renderer) {
       textures: new Map(),
       uniforms: {
         vp: gl.getUniformLocation(program, "u_vp"),
+        lightVp: gl.getUniformLocation(program, "u_lightVp"),
         vision: gl.getUniformLocation(program, "u_vision"),
+        shadow: gl.getUniformLocation(program, "u_shadow"),
         topTexture: gl.getUniformLocation(program, "u_topTexture"),
         sideTexture: gl.getUniformLocation(program, "u_sideTexture"),
         mapSize: gl.getUniformLocation(program, "u_mapSize"),
         visionOn: gl.getUniformLocation(program, "u_visionOn"),
+        shadowOn: gl.getUniformLocation(program, "u_shadowOn"),
+        shadowPass: gl.getUniformLocation(program, "u_shadowPass"),
         topTextureOn: gl.getUniformLocation(program, "u_topTextureOn"),
         sideTextureOn: gl.getUniformLocation(program, "u_sideTextureOn")
       }
@@ -270,7 +297,7 @@ function transientTileTransforms(view) {
   return transforms;
 }
 
-/** 收集当前视图中应绘制的箱体，并将图块尺寸和标高换算为 Rutz 渲染单位。 */
+/** 收集当前视图中应绘制的立体道具，并将图块尺寸和标高换算为 Rutz 渲染单位。 */
 export function collectPlacements(renderer, view) {
   const scene = canvas?.scene;
   const dimensions = canvas?.dimensions;
@@ -290,10 +317,9 @@ export function collectPlacements(renderer, view) {
   if (tileRule === "none") return [];
 
   const size = Number(dimensions.size);
-  const gridDistance = Number(scene.grid?.distance || dimensions.distance || 5);
   const originX = Math.floor(Number(dimensions.sceneX) / size + 1e-6) * size;
   const originY = Math.floor(Number(dimensions.sceneY) / size + 1e-6) * size;
-  if (!(Number.isFinite(originX) && Number.isFinite(originY) && Number.isFinite(gridDistance) && gridDistance > 0 && Number(renderer.cols) > 0 && Number(renderer.rows) > 0)) return [];
+  if (!(Number.isFinite(originX) && Number.isFinite(originY) && Number(renderer.cols) > 0 && Number(renderer.rows) > 0)) return [];
   const previewTransforms = transientTileTransforms(view);
   // V14 未设楼层下限时使用 -Infinity；与 Rutz 的 levelFloorFt 一样回退到 0。
   const levelBottom = Number(canvas.level?.elevation?.bottom);
@@ -305,10 +331,6 @@ export function collectPlacements(renderer, view) {
   for (const tile of currentSceneTiles(scene)) {
     const appearance = readAppearance(tile);
     if (!appearance) continue;
-    if (tile.flags?.[RUTZ_MODULE_ID]?.show !== "2d") {
-      warnOnce(`tile-mode:${tile.id}`, `图块「${tile.name ?? tile.id}」的 Rutz 显示模式已改变，立体道具暂不绘制；可在战术视图的立体道具面板中重新应用外观。`);
-      continue;
-    }
     if (tile.hidden && !game.user?.isGM) continue;
     const alpha = Number(tile.alpha ?? 1);
     if (!Number.isFinite(alpha) || alpha <= 0.02 || !tileIsOnViewedLevel(tile, levelId)) continue;
@@ -336,8 +358,9 @@ export function collectPlacements(renderer, view) {
       width,
       depth,
       rotation,
-      // 外观高度以场景格表示，先换成距离单位，再按 Rutz 的每层高度映射到渲染单位。
-      height: appearance.height * gridDistance * heightStep / feetPerLevel,
+      // 实体高度与横纵格宽共用 Rutz 空间单位；heightStep 只缩放楼层和地形标高。
+      height: appearance.height,
+      groundY: ground,
       baseY: ground + elevationDelta,
       alpha: Math.min(1, Math.max(0, alpha)),
       appearance
@@ -346,8 +369,53 @@ export function collectPlacements(renderer, view) {
   return placements;
 }
 
-/** 与 DioramaRenderer 的旋转箱体空间相交，返回相机射线进入箱体的距离。 */
+/** 从 Rutz 的立牌布局中排除由本模组渲染实体模型的 Tile。 */
+export function filterManagedPropStandees(layout, scene, enabled = true) {
+  if (!enabled || !Array.isArray(layout)) return layout;
+  const tiles = scene?.tiles;
+  return layout.filter((entry) => {
+    const id = entry?.t?.id;
+    if (typeof id !== "string" || !id.startsWith("tile:")) return true;
+    const tile = tiles?.get?.(id.slice("tile:".length));
+    return !readAppearance(tile);
+  });
+}
+
+/** 与道具的模型范围相交，返回相机射线进入实体的距离。 */
+function intersectVerticalCylinder(origin, direction, radius, bottom, top) {
+  let near = 0, far = Infinity;
+  if (Math.abs(direction[1]) < 1e-9) {
+    if (origin[1] < bottom || origin[1] > top) return Infinity;
+  } else {
+    let a = (bottom - origin[1]) / direction[1];
+    let b = (top - origin[1]) / direction[1];
+    if (a > b) [a, b] = [b, a];
+    near = Math.max(near, a);
+    far = Math.min(far, b);
+    if (near > far) return Infinity;
+  }
+
+  const horizontalSpeed = direction[0] ** 2 + direction[2] ** 2;
+  const offset = origin[0] ** 2 + origin[2] ** 2 - radius ** 2;
+  if (horizontalSpeed < 1e-9) {
+    if (offset > 0) return Infinity;
+  } else {
+    const projection = 2 * (origin[0] * direction[0] + origin[2] * direction[2]);
+    const discriminant = projection ** 2 - 4 * horizontalSpeed * offset;
+    if (discriminant < 0) return Infinity;
+    let a = (-projection - Math.sqrt(discriminant)) / (2 * horizontalSpeed);
+    let b = (-projection + Math.sqrt(discriminant)) / (2 * horizontalSpeed);
+    if (a > b) [a, b] = [b, a];
+    near = Math.max(near, a);
+    far = Math.min(far, b);
+    if (near > far) return Infinity;
+  }
+  return far >= 0 ? near : Infinity;
+}
+
+/** 与道具按模型比例适配后的旋转范围相交，返回相机射线进入实体的距离。 */
 export function intersectPlacementRay(origin, direction, placement) {
+  const fitted = fitPlacementToModel(placement);
   const angle = Number(placement.rotation ?? 0) * Math.PI / 180;
   const cos = Math.cos(angle), sin = Math.sin(angle);
   const localOrigin = [
@@ -360,7 +428,10 @@ export function intersectPlacementRay(origin, direction, placement) {
     direction[1],
     -direction[0] * sin + direction[2] * cos
   ];
-  const halfWidth = placement.width / 2, halfDepth = placement.depth / 2;
+  const halfWidth = fitted.width / 2, halfDepth = fitted.depth / 2;
+  if (placement.appearance?.shape === "sealed-jar") {
+    return intersectVerticalCylinder(localOrigin, localDirection, Math.min(halfWidth, halfDepth), placement.baseY, placement.baseY + placement.height);
+  }
   const lower = [-halfWidth, placement.baseY, -halfDepth];
   const upper = [halfWidth, placement.baseY + placement.height, halfDepth];
   let near = 0, far = Infinity;
@@ -393,23 +464,71 @@ function stackAtLeast(left, right) {
   return a[0] > b[0] || (a[0] === b[0] && a[1] >= b[1]);
 }
 
+/** 酒坛实体未命中时跳过它，按 Rutz 原生图块顺序继续查找下层 Tile。 */
+function nativeTileBelowMissedProps(x, z, placements) {
+  const scene = canvas?.scene, dimensions = canvas?.dimensions;
+  if (!scene || !dimensions?.size) return null;
+  const sceneFlags = scene.flags?.[RUTZ_MODULE_ID] ?? {};
+  const sceneRule = ["all", "set", "none"].includes(sceneFlags.viewTiles)
+    ? sceneFlags.viewTiles
+    : sceneFlags.hideTiles ? "none" : "all";
+  if (sceneRule === "none") return null;
+  const originX = Math.floor(Number(dimensions.sceneX) / dimensions.size + 1e-6) * dimensions.size;
+  const originY = Math.floor(Number(dimensions.sceneY) / dimensions.size + 1e-6) * dimensions.size;
+  const px = originX + x * dimensions.size, py = originY + z * dimensions.size;
+  const byId = new Map(placements.map((placement) => [placement.id, placement]));
+  const tiles = currentSceneTiles(scene).filter((tile) => {
+    if (!tile.texture?.src || (tile.hidden && !game.user?.isGM) || !(Number(tile.alpha ?? 1) > 0.02)) return false;
+    const mode = tile.flags?.[RUTZ_MODULE_ID]?.tileMode;
+    const configuredShow = tile.flags?.[RUTZ_MODULE_ID]?.show;
+    const show = ["2d", "3d", "both"].includes(configuredShow)
+      ? configuredShow
+      : sceneRule === "set" ? (["flat", "upright", "panel"].includes(mode) ? "both" : "2d") : "both";
+    return show !== "2d" && (show === "3d" || canvas.tiles?.get?.(tile.id)?.visible !== false);
+  }).sort((a, b) => {
+    const left = stackOrder(a), right = stackOrder(b);
+    return (right[0] - left[0]) || (right[1] - left[1]);
+  });
+  for (const tile of tiles) {
+    const center = tileCenter(tile);
+    const angle = -Number(tile.rotation ?? 0) * Math.PI / 180;
+    const dx = px - center.x, dy = py - center.y;
+    const localX = dx * Math.cos(angle) - dy * Math.sin(angle);
+    const localY = dx * Math.sin(angle) + dy * Math.cos(angle);
+    if (Math.abs(localX) > Math.abs(Number(tile.width)) / 2 || Math.abs(localY) > Math.abs(Number(tile.height)) / 2) continue;
+    const placement = byId.get(tile.id);
+    if (placement && readAppearance(tile) && !placementContainsPoint(placement, x, z)) continue;
+    return tile.id;
+  }
+  return null;
+}
+
 export function placementContainsPoint(placement, x, z) {
+  const fitted = fitPlacementToModel(placement);
   const angle = Number(placement.rotation ?? 0) * Math.PI / 180;
   const dx = x - placement.x, dz = z - placement.z;
   const localX = dx * Math.cos(angle) + dz * Math.sin(angle);
   const localZ = -dx * Math.sin(angle) + dz * Math.cos(angle);
-  return Math.abs(localX) <= placement.width / 2 && Math.abs(localZ) <= placement.depth / 2;
+  if (placement.appearance?.shape === "sealed-jar") {
+    return Math.hypot(localX, localZ) <= Math.min(fitted.width, fitted.depth) / 2;
+  }
+  return Math.abs(localX) <= fitted.width / 2 && Math.abs(localZ) <= fitted.depth / 2;
 }
 
 function placementIdAtCell(view, x, z, originalAt) {
   const renderer = view?.renderer, dimensions = canvas?.dimensions;
   if (!renderer || !dimensions?.size || !Number.isFinite(x) || !Number.isFinite(z)) return originalAt.call(view.cfg.tiles, x, z);
-  const nativeId = originalAt.call(view.cfg.tiles, x, z);
+  let nativeId = originalAt.call(view.cfg.tiles, x, z);
   const tileMap = new Map(currentSceneTiles(canvas.scene).map((tile) => [tile.id, tile]));
   const originX = Math.floor(Number(dimensions.sceneX) / dimensions.size + 1e-6) * dimensions.size;
   const originY = Math.floor(Number(dimensions.sceneY) / dimensions.size + 1e-6) * dimensions.size;
   const px = originX + x * dimensions.size, py = originY + z * dimensions.size;
-  const candidates = collectPlacements(renderer, view)
+  const placements = collectPlacements(renderer, view);
+  const nativePlacement = placements.find((placement) => placement.id === nativeId);
+  if (nativePlacement && readAppearance(tileMap.get(nativeId)) && !placementContainsPoint(nativePlacement, x, z)) {
+    nativeId = nativeTileBelowMissedProps(x, z, placements);
+  }
+  const candidates = placements
     .filter((placement) => placementContainsPoint(placement, (px - originX) / dimensions.size, (py - originY) / dimensions.size))
     .sort((a, b) => {
       const left = stackOrder(tileMap.get(a.id)), right = stackOrder(tileMap.get(b.id));
@@ -535,6 +654,8 @@ function snapshotDrawState(gl) {
   const texture7 = gl.getParameter(gl.TEXTURE_BINDING_2D);
   gl.activeTexture(gl.TEXTURE8);
   const texture8 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  gl.activeTexture(gl.TEXTURE9);
+  const texture9 = gl.getParameter(gl.TEXTURE_BINDING_2D);
   gl.activeTexture(activeTexture);
   return {
     program: gl.getParameter(gl.CURRENT_PROGRAM),
@@ -544,6 +665,7 @@ function snapshotDrawState(gl) {
     texture6,
     texture7,
     texture8,
+    texture9,
     blend: gl.isEnabled(gl.BLEND),
     depthTest: gl.isEnabled(gl.DEPTH_TEST),
     cullFace: gl.isEnabled(gl.CULL_FACE),
@@ -568,6 +690,8 @@ function restoreDrawState(gl, saved) {
   gl.bindTexture(gl.TEXTURE_2D, saved.texture7);
   gl.activeTexture(gl.TEXTURE8);
   gl.bindTexture(gl.TEXTURE_2D, saved.texture8);
+  gl.activeTexture(gl.TEXTURE9);
+  gl.bindTexture(gl.TEXTURE_2D, saved.texture9);
   gl.activeTexture(saved.activeTexture);
   gl.blendFuncSeparate(saved.blendSrcRgb, saved.blendDstRgb, saved.blendSrcAlpha, saved.blendDstAlpha);
   gl.blendEquationSeparate(saved.blendEquationRgb, saved.blendEquationAlpha);
@@ -634,15 +758,21 @@ function materialTexture(state, path, sceneId) {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      gl.generateMipmap(gl.TEXTURE_2D);
       const uploadError = gl.getError();
       if (uploadError !== gl.NO_ERROR) {
         throw new Error(`WebGL 材质上传失败（0x${uploadError.toString(16)}）。`);
       }
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const aniso = state.renderer.anisoExt;
+      if (aniso && state.renderer.maxAniso > 1) {
+        gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, state.renderer.maxAniso));
+      }
       record.texture = texture;
+      state.materialRevision++;
     } catch (error) {
       if (texture) gl.deleteTexture(texture);
       record.failed = true;
@@ -678,66 +808,98 @@ export function visionMode(renderer) {
   return { active: false, waitForSource: !(seesAll || gmWithoutVisionSource) };
 }
 
-function drawPlacements(state, renderer, cam, view) {
-  const gl = renderer.gl;
-  const framebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
-  if (!renderer.rt?.fbo || framebuffer !== renderer.rt.fbo || !cam?.vp) return;
-  if (view.paused) return;
-
+function preparePropFrame(renderer, view) {
   const vision = visionMode(renderer);
-  if (vision.waitForSource) return;
-  if (vision.active && !renderer.visTex) {
-    warnOnce("vision-texture", "Rutz 视野纹理尚不可用，暂不绘制立体道具。");
-    return;
-  }
+  const deferred = Boolean(view.paused || vision.waitForSource || (vision.active && !renderer.visTex));
+  return { vision, deferred, placements: deferred ? [] : collectPlacements(renderer, view), batches: null };
+}
 
-  const placements = collectPlacements(renderer, view);
+/** 同一帧的主画面与投影共用批次，并按图块变换和外观缓存不变的模型网格。 */
+function propBatches(state, frame) {
+  if (frame.batches) return frame.batches;
+  const { placements } = frame;
   retainMaterialTextures(state, placements);
-  if (!placements.length) return;
   const batches = new Map();
+  const activeIds = new Set();
   for (const placement of placements) {
+    activeIds.add(placement.id);
     const topPath = placement.appearance.topTexture;
     const sidePath = placement.appearance.sideTexture;
     const key = `${topPath}\u0000${sidePath}`;
     let batch = batches.get(key);
     if (!batch) {
-      batch = { topPath, sidePath, meshes: [], vertexCount: 0 };
+      batch = {
+        topTexture: materialTexture(state, topPath, canvas.scene?.id),
+        sideTexture: materialTexture(state, sidePath, canvas.scene?.id),
+        meshes: [], vertexCount: 0
+      };
       batches.set(key, batch);
     }
-    const mesh = buildBeveledBox(placement);
+    const signature = JSON.stringify([
+      placement.x, placement.z, placement.width, placement.depth, placement.height,
+      placement.baseY, placement.rotation, placement.alpha,
+      placement.appearance.shape, placement.appearance.bevel, placement.appearance.footprintScale,
+      placement.appearance.modelAspectRatio, placement.appearance.topColor, placement.appearance.sideColor,
+      topPath, sidePath
+    ]);
+    let cached = state.meshes.get(placement.id);
+    if (!cached || cached.signature !== signature) {
+      cached = { signature, vertices: buildPropGeometry(placement) };
+      state.meshes.set(placement.id, cached);
+    }
+    const mesh = cached.vertices;
     batch.vertexCount += mesh.length / 11;
     batch.meshes.push(mesh);
   }
+  for (const id of state.meshes.keys()) if (!activeIds.has(id)) state.meshes.delete(id);
   for (const batch of batches.values()) {
     if (!batch.vertexCount) continue;
     batch.vertices = new Float32Array(batch.vertexCount * 11);
     let offset = 0;
     for (const mesh of batch.meshes) { batch.vertices.set(mesh, offset); offset += mesh.length; }
-    batch.topTexture = materialTexture(state, batch.topPath, canvas.scene?.id);
-    batch.sideTexture = materialTexture(state, batch.sidePath, canvas.scene?.id);
   }
+  frame.batches = batches;
+  return batches;
+}
 
+function drawPropPass(state, renderer, vp, frame, { depthOnly = false, receiveShadow = false } = {}) {
+  const gl = renderer.gl;
+  const target = depthOnly ? renderer.shadowFbo : renderer.rt?.fbo;
+  if (frame.deferred || !target || gl.getParameter(gl.FRAMEBUFFER_BINDING) !== target || !vp) return;
+  const batches = propBatches(state, frame);
+  if (!batches.size) return;
+  const { vision } = frame;
   let saved = null;
   try {
     saved = snapshotDrawState(gl);
     gl.bindVertexArray(state.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, state.buffer);
     gl.useProgram(state.program);
-    gl.uniformMatrix4fv(state.uniforms.vp, false, cam.vp);
+    gl.uniformMatrix4fv(state.uniforms.vp, false, vp);
+    if (receiveShadow) gl.uniformMatrix4fv(state.uniforms.lightVp, false, frame.light.vp);
     gl.uniform2f(state.uniforms.mapSize, renderer.cols, renderer.rows);
     gl.uniform1f(state.uniforms.visionOn, vision.active ? 1 : 0);
+    gl.uniform1f(state.uniforms.shadowOn, receiveShadow ? 1 : 0);
+    gl.uniform1f(state.uniforms.shadowPass, depthOnly ? 1 : 0);
     gl.uniform1i(state.uniforms.vision, 6);
     gl.uniform1i(state.uniforms.topTexture, 7);
     gl.uniform1i(state.uniforms.sideTexture, 8);
+    gl.uniform1i(state.uniforms.shadow, 9);
     gl.activeTexture(gl.TEXTURE6);
     gl.bindTexture(gl.TEXTURE_2D, vision.active ? renderer.visTex : null);
+    gl.activeTexture(gl.TEXTURE9);
+    gl.bindTexture(gl.TEXTURE_2D, receiveShadow ? renderer.shadowTex : null);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
     gl.disable(gl.CULL_FACE);
-    gl.enable(gl.BLEND);
-    gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (depthOnly) gl.disable(gl.BLEND);
+    else {
+      gl.enable(gl.BLEND);
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      drawContactShadows(state, frame.placements, receiveShadow);
+    }
     for (const batch of batches.values()) {
       if (!batch.vertexCount) continue;
       gl.bufferData(gl.ARRAY_BUFFER, batch.vertices, gl.DYNAMIC_DRAW);
@@ -752,6 +914,99 @@ function drawPlacements(state, renderer, cam, view) {
   } finally {
     if (saved) restoreDrawState(gl, saved);
   }
+}
+
+function drawContactShadows(state, placements, receiveShadow) {
+  const { renderer: { gl }, uniforms } = state;
+  const strength = receiveShadow ? 0.65 : 1;
+  // 接触阴影贴着地形绘制，沿用迷雾和深度测试，但不能挡住稍后绘制的桌脚、角色等物件。
+  gl.depthMask(false);
+  gl.uniform1f(uniforms.shadowOn, 0);
+  gl.uniform1f(uniforms.topTextureOn, 0);
+  gl.uniform1f(uniforms.sideTextureOn, 0);
+  gl.activeTexture(gl.TEXTURE7);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  gl.activeTexture(gl.TEXTURE8);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  for (const placement of placements) {
+    const shadow = buildPropContactShadow({ ...placement, alpha: placement.alpha * strength }, placement.groundY);
+    if (!shadow?.length) continue;
+    gl.bufferData(gl.ARRAY_BUFFER, shadow, gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, shadow.length / 11);
+  }
+  gl.depthMask(true);
+  gl.uniform1f(uniforms.shadowOn, receiveShadow ? 1 : 0);
+}
+
+/** 在主画面绘制接触阴影和道具，斜视时采样本帧的 Rutz 投影图。 */
+function drawPlacements(state, renderer, cam, view) {
+  const frame = state.frame ?? preparePropFrame(renderer, view);
+  const receiveShadow = Boolean(frame.light?.vp && renderer.opts?.shadows && renderer.cam?.pitch < 80 && renderer.shadowTex);
+  drawPropPass(state, renderer, cam?.vp, frame, { receiveShadow });
+}
+
+/** 在 Rutz 判定阴影缓存之前同步道具变换；视野图的更新仍由 Rutz 自身使缓存失效。 */
+function syncShadowCasters(renderer, state, placements) {
+  const casters = placements.filter((placement) => placement.alpha >= 0.6);
+  const signature = casters.length ? JSON.stringify([canvas.scene?.id, state.materialRevision, casters.map(({
+    id, x, z, width, depth, height, baseY, rotation, alpha, appearance
+  }) => [id, x, z, width, depth, height, baseY, rotation, alpha, appearance.shape,
+    appearance.bevel, appearance.footprintScale, appearance.modelAspectRatio, appearance.topTexture, appearance.sideTexture])]) : "";
+  if (signature !== state.shadowSignature) renderer.shadowVersion++;
+  state.shadowSignature = signature;
+}
+
+/** 经 Rutz 2.8.1 的光源与深度入口共享原生投影图，接口有误时保留普通道具绘制。 */
+function installShadowHooks(renderer, state, view) {
+  if (typeof renderer._light !== "function" || typeof renderer._drawStandees !== "function"
+    || !renderer.shadowFbo || !renderer.shadowTex || !Number.isFinite(renderer.shadowVersion)) return;
+  const originalLight = renderer._light;
+  const originalStandees = renderer._drawStandees;
+  state.lightDescriptor = Object.getOwnPropertyDescriptor(renderer, "_light");
+  state.standeesDescriptor = Object.getOwnPropertyDescriptor(renderer, "_drawStandees");
+  state.lightWrapper = function xjzlDioramaPropLight(...args) {
+    const light = originalLight.apply(this, args);
+    if (state.shadowFailed) return light;
+    try {
+      state.frame = state.active ? { ...preparePropFrame(this, view), light } : null;
+      syncShadowCasters(this, state, state.frame?.placements ?? []);
+    } catch (error) {
+      state.shadowFailed = true;
+      state.frame = null;
+      this.shadowVersion++;
+      warnOnce("prop-shadow-prepare", "无法准备道具原生投影，已回退到接触阴影。", error);
+    }
+    return light;
+  };
+  state.standeesWrapper = function xjzlDioramaPropShadow(layout, cam, light, depthOnly, ...args) {
+    const result = originalStandees.call(this, layout, cam, light, depthOnly, ...args);
+    if (depthOnly && state.frame && !state.shadowFailed && state.active) {
+      try {
+        drawPropPass(state, this, light?.vp, state.frame, { depthOnly: true });
+      } catch (error) {
+        state.shadowFailed = true;
+        state.frame = null;
+        this.shadowVersion++;
+        this.version++;
+        warnOnce("prop-shadow-draw", "道具原生投影绘制失败，已回退到接触阴影。", error);
+      }
+    }
+    return result;
+  };
+  renderer._light = state.lightWrapper;
+  renderer._drawStandees = state.standeesWrapper;
+}
+
+/** 在 Rutz 计算遮挡、阴影与绘制布局前移除道具 Tile 的立牌记录。 */
+function installPropStandeeFilter(renderer, state) {
+  if (typeof renderer._standeeLayout !== "function") return false;
+  const original = renderer._standeeLayout;
+  state.standeeLayoutDescriptor = Object.getOwnPropertyDescriptor(renderer, "_standeeLayout");
+  state.standeeLayoutWrapper = function xjzlDioramaPropStandeeLayout(...args) {
+    return filterManagedPropStandees(original.apply(this, args), canvas?.scene, state.active);
+  };
+  renderer._standeeLayout = state.standeeLayoutWrapper;
+  return true;
 }
 
 function restoreOwnMethod(object, name, descriptor) {
@@ -773,7 +1028,11 @@ function releaseRenderer(renderer, state) {
     }
   }
   state.textures.clear();
+  state.meshes.clear();
   if (renderer._drawAreas === state.drawWrapper) restoreOwnMethod(renderer, "_drawAreas", state.originalDrawDescriptor);
+  if (state.standeeLayoutWrapper && renderer._standeeLayout === state.standeeLayoutWrapper) restoreOwnMethod(renderer, "_standeeLayout", state.standeeLayoutDescriptor);
+  if (state.lightWrapper && renderer._light === state.lightWrapper) restoreOwnMethod(renderer, "_light", state.lightDescriptor);
+  if (state.standeesWrapper && renderer._drawStandees === state.standeesWrapper) restoreOwnMethod(renderer, "_drawStandees", state.standeesDescriptor);
   if (renderer.pick === state.pickWrapper) restoreOwnMethod(renderer, "pick", state.originalPickDescriptor);
   if (renderer.destroy === state.destroyWrapper) restoreOwnMethod(renderer, "destroy", state.originalDestroyDescriptor);
   rendererStates.delete(renderer);
@@ -794,7 +1053,7 @@ export function installDioramaAdapter(view) {
     installToolbarButton(view);
     return true;
   }
-  if (typeof renderer._drawAreas !== "function" || typeof renderer.topAt !== "function" || typeof renderer.destroy !== "function" || !renderer.gl || !renderer.canvas) {
+  if (typeof renderer._drawAreas !== "function" || typeof renderer._standeeLayout !== "function" || typeof renderer.topAt !== "function" || typeof renderer.destroy !== "function" || !renderer.gl || !renderer.canvas) {
     warnOnce("rutz-interface", "Rutz 私有绘制接口与 2.8.1 基线不符，立体道具绘制已停用。");
     return false;
   }
@@ -803,13 +1062,16 @@ export function installDioramaAdapter(view) {
   try {
     resources = createResources(renderer);
   } catch (error) {
-    warnOnce("resource-create", "箱体绘制资源初始化失败，Diorama 将继续使用原生渲染。", error);
+    warnOnce("resource-create", "立体道具绘制资源初始化失败，Diorama 将继续使用原生渲染。", error);
     return false;
   }
 
   const state = {
     ...resources,
     active: true,
+    materialRevision: 0,
+    meshes: new Map(),
+    shadowSignature: "",
     originalDraw: renderer._drawAreas,
     originalDrawDescriptor: Object.getOwnPropertyDescriptor(renderer, "_drawAreas"),
     originalPick: null,
@@ -823,7 +1085,9 @@ export function installDioramaAdapter(view) {
         drawPlacements(state, this, cam, view);
       } catch (error) {
         state.active = false;
+        state.frame = null;
         warnOnce("draw-failure", "立体道具绘制发生错误，已停用扩展，Rutz 将继续运行。", error);
+        requestDioramaFrame(canvas?.scene?.id);
       }
     }
     return state.originalDraw.call(this, list, cam, upper, env, ...rest);
@@ -835,6 +1099,12 @@ export function installDioramaAdapter(view) {
   state.drawWrapper = drawWrapper;
   state.destroyWrapper = destroyWrapper;
   renderer._drawAreas = drawWrapper;
+  if (!installPropStandeeFilter(renderer, state)) {
+    releaseRenderer(renderer, state);
+    warnOnce("rutz-standee-interface", "Rutz 立牌布局接口不可用，立体道具绘制已停用，以免图块重复显示。");
+    return false;
+  }
+  installShadowHooks(renderer, state, view);
   installRayPicker(view, state);
   if (typeof state.originalDestroy === "function") renderer.destroy = destroyWrapper;
   rendererStates.set(renderer, state);

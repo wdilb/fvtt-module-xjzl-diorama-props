@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { applyAppearanceToTileTargets, BUILTIN_PRESETS, cancelPropPlacement, flattenNewPropFlags, mergeNewPropSubmission, openPropBrowser, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
-import { MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
+import { applyAppearanceToTileTargets, BUILTIN_PRESETS, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
+import { DEFAULT_APPEARANCE, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
 
 async function withGlobalsAsync(values, callback) {
   const keys = Object.keys(values);
@@ -19,17 +19,77 @@ async function withGlobalsAsync(values, callback) {
   }
 }
 
-test("内置箱体预设带配套的 2D 顶视图和顶侧材质", () => {
-  assert.equal(BUILTIN_PRESETS.length, 1);
-  assert.match(BUILTIN_PRESETS[0].topView, /ironbound-crate-top\.svg$/);
-  assert.match(BUILTIN_PRESETS[0].appearance.topTexture, /crate-top\.svg$/);
-  assert.match(BUILTIN_PRESETS[0].appearance.sideTexture, /crate-side\.svg$/);
-  for (const path of [
-    "../resource/presets/ironbound-crate-top.svg",
-    "../resource/materials/crate-top.svg",
-    "../resource/materials/crate-side.svg"
+test("阶段三前两批共八件预设使用原创顶视图和顶侧贴图，包铁木箱默认高度为 1 个空间单位", () => {
+  assert.equal(BUILTIN_PRESETS.length, 8);
+  assert.equal(DEFAULT_APPEARANCE.height, 1);
+  assert.equal(BUILTIN_PRESETS[0].name, "包铁木箱（阶段三样品）");
+  assert.equal(BUILTIN_PRESETS[0].appearance.height, 1);
+  assert.match(BUILTIN_PRESETS[0].topView, /ironbound-crate-top-view\.png$/);
+  assert.match(BUILTIN_PRESETS[0].appearance.topTexture, /ironbound-crate-top\.png$/);
+  assert.match(BUILTIN_PRESETS[0].appearance.sideTexture, /ironbound-crate-side\.png$/);
+  assert.equal(BUILTIN_PRESETS[1].name, "封泥酒坛（第一批）");
+  assert.equal(BUILTIN_PRESETS[1].appearance.shape, "sealed-jar");
+  assert.equal(BUILTIN_PRESETS[1].appearance.footprintScale, 0.72);
+  assert.equal(BUILTIN_PRESETS[1].appearance.height, 0.81);
+  assert.equal(BUILTIN_PRESETS[1].topViewScale, 0.83);
+  assert.match(BUILTIN_PRESETS[1].topView, /sealed-wine-jar-top-view\.png$/);
+  assert.match(BUILTIN_PRESETS[1].appearance.topTexture, /sealed-wine-jar-top\.png$/);
+  assert.match(BUILTIN_PRESETS[1].appearance.sideTexture, /sealed-wine-jar-side\.png$/);
+  assert.equal(BUILTIN_PRESETS[2].name, "雕花石棺（第一批）");
+  assert.equal(BUILTIN_PRESETS[2].appearance.shape, "stone-coffin");
+  assert.equal(BUILTIN_PRESETS[2].appearance.height, 0.4);
+  assert.equal(BUILTIN_PRESETS[2].appearance.modelAspectRatio, 2.4);
+  assert.equal(BUILTIN_PRESETS[2].appearance.footprintScale, 1.8);
+  assert.equal(BUILTIN_PRESETS[2].topViewScale, 2.16);
+  assert.deepEqual(BUILTIN_PRESETS[2].footprint, { width: 2, depth: 1 });
+  assert.match(BUILTIN_PRESETS[2].topView, /carved-stone-coffin-top-view\.png$/);
+  assert.match(BUILTIN_PRESETS[2].appearance.topTexture, /carved-stone-coffin-top\.png$/);
+  assert.match(BUILTIN_PRESETS[2].appearance.sideTexture, /carved-stone-coffin-side\.png$/);
+  assert.equal(BUILTIN_PRESETS[3].appearance.shape, "wooden-square-table");
+  assert.deepEqual(BUILTIN_PRESETS[3].footprint, { width: 2, depth: 2 });
+  assert.equal(BUILTIN_PRESETS[3].appearance.height, 0.78);
+  assert.equal(BUILTIN_PRESETS[4].appearance.shape, "wooden-stool");
+  assert.equal(BUILTIN_PRESETS[4].appearance.modelAspectRatio, 1);
+  assert.equal(BUILTIN_PRESETS[4].appearance.footprintScale, 0.92);
+  assert.deepEqual(BUILTIN_PRESETS[4].footprint, { width: 1, depth: 1 });
+  assert.equal(BUILTIN_PRESETS[5].appearance.shape, "bamboo-planter");
+  assert.equal(BUILTIN_PRESETS[5].appearance.height, 0.88);
+  assert.equal(BUILTIN_PRESETS[6].appearance.shape, "stone-well");
+  assert.deepEqual(BUILTIN_PRESETS[6].footprint, { width: 2, depth: 2 });
+  assert.equal(BUILTIN_PRESETS[7].appearance.shape, "wooden-training-dummy");
+  assert.equal(BUILTIN_PRESETS[7].appearance.height, 1.15);
+
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  for (const [path, requiresAlpha] of [
+    ["../resource/presets/ironbound-crate-top-view.png", true],
+    ["../resource/materials/ironbound-crate-top.png", false],
+    ["../resource/materials/ironbound-crate-side.png", false],
+    ["../resource/presets/sealed-wine-jar-top-view.png", true],
+    ["../resource/materials/sealed-wine-jar-top.png", false],
+    ["../resource/materials/sealed-wine-jar-side.png", false],
+    ["../resource/presets/carved-stone-coffin-top-view.png", true],
+    ["../resource/materials/carved-stone-coffin-top.png", false],
+    ["../resource/materials/carved-stone-coffin-side.png", false],
+    ["../resource/presets/wooden-square-table-top-view.png", true],
+    ["../resource/presets/wooden-stool-top-view.png", true],
+    ["../resource/presets/bamboo-planter-top-view.png", true],
+    ["../resource/presets/stone-well-top-view.png", true],
+    ["../resource/presets/wooden-training-dummy-top-view.png", true],
+    ["../resource/materials/tavern-wood-top.png", false],
+    ["../resource/materials/tavern-bench-top.png", false],
+    ["../resource/materials/tavern-wood-side.png", false],
+    ["../resource/materials/terracotta-soil-top.png", false],
+    ["../resource/materials/terracotta-pot-side.png", false],
+    ["../resource/materials/old-well-stone-top.png", false],
+    ["../resource/materials/old-well-stone-side.png", false],
+    ["../resource/materials/training-wood-top.png", false],
+    ["../resource/materials/training-wood-side.png", false]
   ]) {
-    assert.match(readFileSync(new URL(path, import.meta.url), "utf8"), /<svg\b/);
+    const image = readFileSync(new URL(path, import.meta.url));
+    assert.deepEqual(image.subarray(0, 8), signature);
+    assert.equal(image.toString("ascii", 12, 16), "IHDR");
+    assert.ok(image.readUInt32BE(16) >= 512 && image.readUInt32BE(20) >= 512);
+    if (requiresAlpha) assert.equal(image[25], 6, "2D 顶视图必须包含 RGBA 透明通道");
   }
 });
 
@@ -40,25 +100,93 @@ test("原生 TileConfig 新建提交桥只展开已启用图块的外观 flags",
         version: 1,
         enabled: true,
         height: 0.9,
-        _managedRutzDisplay: { wasSet: false, value: null, managedValue: "2d" }
+        _managedRutzDisplay: {
+          wasSet: false,
+          value: null,
+          managedValue: "3d",
+          tileModeWasSet: false,
+          tileModeValue: null,
+          managedTileMode: MANAGED_RUTZ_TILE_MODE
+        }
       },
-      [RUTZ_MODULE_ID]: { show: "2d" }
+      [RUTZ_MODULE_ID]: { show: "3d", tileMode: MANAGED_RUTZ_TILE_MODE }
     }
   };
   const flags = flattenNewPropFlags(tile);
   assert.equal(flags[`flags.${MODULE_ID}.enabled`], true);
   assert.equal(flags[`flags.${MODULE_ID}._managedRutzDisplay.wasSet`], false);
-  assert.equal(flags[`flags.${RUTZ_MODULE_ID}.show`], "2d");
+  assert.equal(flags[`flags.${RUTZ_MODULE_ID}.show`], "3d");
+  assert.equal(flags[`flags.${RUTZ_MODULE_ID}.tileMode`], MANAGED_RUTZ_TILE_MODE);
   assert.deepEqual(flattenNewPropFlags({ flags: {} }), {});
   assert.equal(flattenNewPropFlags({ flags: { [MODULE_ID]: { version: 1, enabled: true } } })[`flags.${RUTZ_MODULE_ID}.show`], undefined);
 
   const formObject = { "texture.src": "worlds/campaign/maps/crate.webp" };
   mergeNewPropSubmission(formObject, tile);
   assert.equal(formObject[`flags.${MODULE_ID}.enabled`], true);
-  assert.equal(formObject[`flags.${RUTZ_MODULE_ID}.show`], "2d");
-  const chosenDisplay = { [`flags.${RUTZ_MODULE_ID}.show`]: "3d" };
+  assert.equal(formObject[`flags.${RUTZ_MODULE_ID}.show`], "3d");
+  const chosenDisplay = { [`flags.${RUTZ_MODULE_ID}.show`]: "2d" };
   mergeNewPropSubmission(chosenDisplay, tile);
-  assert.equal(chosenDisplay[`flags.${RUTZ_MODULE_ID}.show`], "3d");
+  assert.equal(chosenDisplay[`flags.${RUTZ_MODULE_ID}.show`], "2d");
+});
+
+test("Rutz 快捷菜单不能将受管道具切换到地面平铺", () => {
+  const tile = { flags: { [MODULE_ID]: { version: 1, enabled: true } } };
+  const menuUpdate = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "flat" };
+  assert.equal(enforceManagedPropTileMode(tile, menuUpdate), true);
+  assert.equal(menuUpdate[`flags.${RUTZ_MODULE_ID}.tileMode`], MANAGED_RUTZ_TILE_MODE);
+  assert.equal(menuUpdate[`flags.${MODULE_ID}._managedRutzDisplay.managedTileMode`], MANAGED_RUTZ_TILE_MODE);
+
+  const nestedUpdate = {
+    flags: {
+      [MODULE_ID]: { _managedRutzDisplay: { managedTileMode: "flat" } },
+      [RUTZ_MODULE_ID]: { tileMode: "flat" }
+    }
+  };
+  assert.equal(enforceManagedPropTileMode(tile, nestedUpdate), true);
+  assert.equal(nestedUpdate.flags[RUTZ_MODULE_ID].tileMode, MANAGED_RUTZ_TILE_MODE);
+  assert.equal(nestedUpdate.flags[MODULE_ID]._managedRutzDisplay.managedTileMode, MANAGED_RUTZ_TILE_MODE);
+
+  const disableUpdate = {
+    [`flags.-=${MODULE_ID}`]: null,
+    [`flags.${RUTZ_MODULE_ID}.tileMode`]: "flat"
+  };
+  assert.equal(enforceManagedPropTileMode(tile, disableUpdate), false);
+  assert.equal(disableUpdate[`flags.${RUTZ_MODULE_ID}.tileMode`], "flat");
+
+  const normalUpdate = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "flat" };
+  assert.equal(enforceManagedPropTileMode({ flags: {} }, normalUpdate), false);
+  assert.equal(normalUpdate[`flags.${RUTZ_MODULE_ID}.tileMode`], "flat");
+});
+
+test("preUpdateTile 注册回调不会取消普通图块更新或道具停用", async () => {
+  const handlers = new Map();
+  const Hooks = {
+    on(name, callback) {
+      const callbacks = handlers.get(name) ?? [];
+      callbacks.push(callback);
+      handlers.set(name, callbacks);
+    },
+    once() {},
+    call(name, ...args) {
+      for (const callback of handlers.get(name) ?? []) if (callback(...args) === false) return false;
+      return true;
+    }
+  };
+  const ordinaryTile = { flags: {} };
+  const managedTile = {
+    flags: {
+      [MODULE_ID]: { version: 1, enabled: true },
+      [RUTZ_MODULE_ID]: { tileMode: MANAGED_RUTZ_TILE_MODE }
+    }
+  };
+  await withGlobalsAsync({ Hooks }, async () => {
+    installPropBrowser();
+    assert.equal(Hooks.call("preUpdateTile", ordinaryTile, { x: 100 }), true);
+    assert.equal(Hooks.call("preUpdateTile", managedTile, { [`flags.-=${MODULE_ID}`]: null }), true);
+    const modeUpdate = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "flat" };
+    assert.equal(Hooks.call("preUpdateTile", managedTile, modeUpdate), true);
+    assert.equal(modeUpdate[`flags.${RUTZ_MODULE_ID}.tileMode`], MANAGED_RUTZ_TILE_MODE);
+  });
 });
 
 test("新图块初值沿用 Rutz 的单楼层与多楼层标高基准", () => {
@@ -100,6 +228,9 @@ test("拖拽范围按首尾格子包含计算，单击仍为单格", () => {
     left: 2, top: 3, width: 1, height: 1, right: 3, bottom: 4
   });
   assert.equal(placementCellBounds({ col: 2.5, row: 3 }, { col: 2, row: 3 }), null);
+  assert.deepEqual(defaultPlacementBounds({ col: 2, row: 3 }, BUILTIN_PRESETS[2]), {
+    left: 2, top: 3, width: 2, height: 1, right: 4, bottom: 4
+  });
 });
 
 test("批量应用固定目标和外观快照，不受异步期间面板状态变化影响", async () => {
@@ -340,6 +471,11 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     await windowListeners.get("pointerup")(pointerEvent("pointerup", 41, 60));
     assert.equal(previewData.width, 100);
     assert.equal(previewData.height, 100);
+    assert.equal(previewData.texture.fit, "contain");
+    assert.equal(previewData.texture.scaleX, 1);
+    assert.equal(previewData.flags[RUTZ_MODULE_ID].show, "3d");
+    assert.equal(previewData.flags[RUTZ_MODULE_ID].tileMode, MANAGED_RUTZ_TILE_MODE);
+    assert.equal(previewData.flags[MODULE_ID]._managedRutzDisplay.managedValue, "3d");
     assert.equal(previewData.x, 250);
     assert.equal(previewData.y, 350);
     assert.equal(groundPickOptions.length, 2);

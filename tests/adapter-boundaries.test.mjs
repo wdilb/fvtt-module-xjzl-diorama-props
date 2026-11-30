@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectPlacements, installDioramaAdapter, intersectPlacementRay, placementContainsPoint } from "../scripts/diorama-adapter.mjs";
+import { collectPlacements, filterManagedPropStandees, installDioramaAdapter, intersectPlacementRay, placementContainsPoint } from "../scripts/diorama-adapter.mjs";
 import {
   checkRutzCompatibility,
   disableTile,
   enableTile,
+  MANAGED_RUTZ_TILE_MODE,
   MODULE_ID,
   RUTZ_MODULE_ID,
   SUPPORTED_RUTZ_VERSION
@@ -53,13 +54,13 @@ function makePlacementContext(sceneFlags = { viewTiles: "all" }) {
     alpha: 1,
     flags: {
       [MODULE_ID]: { version: 1, enabled: true, height: 1 },
-      [RUTZ_MODULE_ID]: { show: "2d" }
+      [RUTZ_MODULE_ID]: { show: "3d", tileMode: MANAGED_RUTZ_TILE_MODE }
     }
   };
   const scene = {
     id: "scene-1",
     levels: [{ id: "level-1" }, { id: "level-2" }],
-    tiles: [tile],
+      tiles: Object.assign([tile], { get(id) { return this.find((entry) => entry.id === id); } }),
     grid: { distance: 10 },
     flags: { [RUTZ_MODULE_ID]: sceneFlags }
   };
@@ -83,12 +84,14 @@ function makePlacementContext(sceneFlags = { viewTiles: "all" }) {
   return { globals, renderer, scene, tile, view };
 }
 
-test("无下限楼层回退到 0，且箱体高度按网格距离换算", () => {
+test("无下限楼层回退到 0，箱体高度沿用 Rutz 空间单位", () => {
   const { globals, renderer, view } = makePlacementContext();
+  globals.canvas.scene.grid.distance = 5;
+  globals.canvas.scene.tiles[0].flags[MODULE_ID].height = 2;
   withGlobals(globals, () => {
     const [placement] = collectPlacements(renderer, view);
     assert.ok(placement);
-    assert.equal(placement.height, 1);
+    assert.equal(placement.height, 2);
     assert.equal(placement.baseY, 1);
     assert.ok(Number.isFinite(placement.baseY));
   });
@@ -97,6 +100,30 @@ test("无下限楼层回退到 0，且箱体高度按网格距离换算", () => 
 test("有效 viewTiles=all 优先于旧 hideTiles=true", () => {
   const { globals, renderer, view } = makePlacementContext({ viewTiles: "all", hideTiles: true });
   withGlobals(globals, () => assert.equal(collectPlacements(renderer, view).length, 1));
+});
+
+test("立体道具可在 Rutz 仅 3D 模式下绘制，也不依赖 2D 显示选择", () => {
+  const { globals, renderer, view, tile } = makePlacementContext();
+  withGlobals(globals, () => {
+    assert.equal(collectPlacements(renderer, view).length, 1);
+    tile.flags[RUTZ_MODULE_ID].show = "2d";
+    assert.equal(collectPlacements(renderer, view).length, 1);
+  });
+});
+
+test("只从 Rutz 立牌布局移除已启用的道具 Tile", () => {
+  const prop = { id: "tile:prop-1", t: { id: "tile:prop-1" } };
+  const normal = { id: "tile:normal-1", t: { id: "tile:normal-1" } };
+  const token = { id: "actor-1", t: { id: "actor-1" } };
+  const scene = {
+    tiles: new Map([
+      ["prop-1", { id: "prop-1", flags: { [MODULE_ID]: { version: 1, enabled: true } } }],
+      ["normal-1", { id: "normal-1", flags: {} }]
+    ])
+  };
+  const layout = [prop, normal, token];
+  assert.deepEqual(filterManagedPropStandees(layout, scene), [normal, token]);
+  assert.equal(filterManagedPropStandees(layout, scene, false), layout);
 });
 
 test("无效 viewTiles 才回退到旧 hideTiles 字段", () => {
@@ -127,29 +154,162 @@ test("立体箱体拾取按高度和旋转后的实体边界命中", () => {
   assert.equal(intersectPlacementRay([4, 0.7, 3], [0, 0, -1], placement), Infinity);
 });
 
-test("启用和停用立体外观时记录并恢复原始 Rutz 显示值", async () => {
+test("酒坛拾取按圆形实体轮廓命中，不包含格子角落", () => {
+  const placement = {
+    x: 2, z: 3, width: 1, depth: 1, rotation: 0, baseY: 0, height: 0.9,
+    appearance: { shape: "sealed-jar", modelAspectRatio: 1, footprintScale: 0.8 }
+  };
+  assert.equal(placementContainsPoint(placement, 2.2, 3.2), true);
+  assert.equal(placementContainsPoint(placement, 2.3, 3.3), false);
+  assert.equal(intersectPlacementRay([2.3, 2, 3.3], [0, -1, 0], placement), Infinity);
+  assert.ok(Math.abs(intersectPlacementRay([2, 2, 3], [0, -1, 0], placement) - 1.1) < 1e-9);
+  assert.ok(Math.abs(intersectPlacementRay([3, 0.5, 3], [-1, 0, 0], placement) - 0.6) < 1e-9);
+});
+
+test("Rutz _tileAt 按酒坛实体范围过滤地面格子回退", () => {
+  const { globals, renderer, tile, view } = makePlacementContext();
+  tile.x = 250;
+  tile.y = 250;
+  tile.flags[MODULE_ID] = {
+    version: 1,
+    enabled: true,
+    shape: "sealed-jar",
+    modelAspectRatio: 1,
+    footprintScale: 0.72,
+    height: 0.9
+  };
+  tile.texture = { src: "worlds/test/sealed-jar.webp" };
+  const carpet = {
+    id: "carpet-1",
+    documentName: "Tile",
+    x: 250,
+    y: 250,
+    width: 100,
+    height: 100,
+    rotation: 0,
+    elevation: 0,
+    sort: 0,
+    alpha: 1,
+    texture: { src: "worlds/test/carpet.webp" },
+    flags: { [RUTZ_MODULE_ID]: { show: "both" } }
+  };
+  globals.canvas.scene.tiles.push(carpet);
+  let cellHit = { col: 2, row: 2, fx: 0.98, fz: 0.98 };
+  const tileApi = {
+    at(x, z) {
+      const px = x * 100, py = z * 100;
+      return [tile, carpet]
+        .filter((entry) => Math.abs(px - entry.x) <= entry.width / 2 && Math.abs(py - entry.y) <= entry.height / 2)
+        .sort((left, right) => (right.elevation - left.elevation) || (right.sort - left.sort))[0]?.id ?? null;
+    },
+    pickBox() { return []; }
+  };
+  view.cfg = { tiles: tileApi };
+  view._tileOn = true;
+  let rayOrigin = [2.98, 3, 2.98];
+  view._tileAt = function tileAt(x, y) {
+    const hit = this.renderer.pick(x, y, { doors: false });
+    if (hit?.type === "token" && String(hit.id).startsWith("tile:")) return String(hit.id).slice(5);
+    const ground = this.renderer.pick(x, y, { tokens: false, doors: false });
+    try {
+      return ground?.type === "cell"
+        ? this.cfg.tiles?.at?.(ground.col + (ground.fx ?? 0.5), ground.row + (ground.fz ?? 0.5)) ?? null
+        : null;
+    } catch {
+      return null;
+    }
+  };
+  const rutzModule = { active: true, version: SUPPORTED_RUTZ_VERSION, api: { view } };
+  globals.game.modules = new Map([[RUTZ_MODULE_ID, rutzModule]]);
+  globals.canvas.visibility = { tokenVision: false };
+  const noop = () => {};
+  const gl = new Proxy({
+    createProgram: () => ({}),
+    createShader: () => ({}),
+    createVertexArray: () => ({}),
+    createBuffer: () => ({}),
+    getProgramParameter: () => true,
+    getShaderParameter: () => true,
+    getParameter: () => null
+  }, {
+    get(target, key) { return target[key] ?? (/^[A-Z0-9_]+$/.test(key) ? key : noop); }
+  });
+  Object.assign(renderer, {
+    gl,
+    canvas: {},
+    _light: noop,
+    _drawStandees: noop,
+    _standeeLayout: () => [{ t: { id: "tile:tile-1" } }],
+    _drawAreas: noop,
+    destroy: noop,
+    pick: () => ({ type: "cell", ...cellHit }),
+    _ray: () => ({ o: rayOrigin, d: [0, -1, 0] }),
+    _pickCell: () => ({ t: 10 })
+  });
+  view.renderer = renderer;
+
+  withGlobals(globals, () => {
+    assert.equal(installDioramaAdapter(view), true);
+    assert.equal(view._tileAt(298, 298), carpet.id);
+    cellHit = { col: 2, row: 2, fx: 0.5, fz: 0.5 };
+    rayOrigin = [2.5, 3, 2.5];
+    assert.equal(view._tileAt(250, 250), tile.id);
+    cellHit = { col: 4, row: 4, fx: 0.5, fz: 0.5 };
+    rayOrigin = [4.5, 3, 4.5];
+    assert.equal(view._tileAt(450, 450), null);
+    renderer.destroy();
+  });
+});
+
+test("启用立体外观设为仅 3D 与支持精细旋转的原生模式，停用时恢复接管前设置", async () => {
   const updates = [];
   const tile = {
     documentName: "Tile",
-    flags: { [RUTZ_MODULE_ID]: { show: "both" } },
+    flags: { [RUTZ_MODULE_ID]: { show: "both", tileMode: "flat" } },
     async update(data) { updates.push(data); }
   };
   const game = { modules: new Map([[RUTZ_MODULE_ID, { active: true, version: SUPPORTED_RUTZ_VERSION }]]) };
   await withGlobalsAsync({ game }, async () => {
     await enableTile(tile, { height: 1.25 });
-    assert.equal(updates[0][`flags.${RUTZ_MODULE_ID}.show`], "2d");
+    assert.equal(updates[0][`flags.${RUTZ_MODULE_ID}.show`], "3d");
+    assert.equal(updates[0][`flags.${RUTZ_MODULE_ID}.tileMode`], MANAGED_RUTZ_TILE_MODE);
     assert.deepEqual(updates[0][`flags.${MODULE_ID}`]._managedRutzDisplay, {
       wasSet: true,
       value: "both",
-      managedValue: "2d"
+      managedValue: "3d",
+      tileModeWasSet: true,
+      tileModeValue: "flat",
+      managedTileMode: MANAGED_RUTZ_TILE_MODE
     });
 
     tile.flags[MODULE_ID] = updates[0][`flags.${MODULE_ID}`];
-    tile.flags[RUTZ_MODULE_ID].show = "2d";
+    tile.flags[RUTZ_MODULE_ID].show = "3d";
+    tile.flags[RUTZ_MODULE_ID].tileMode = MANAGED_RUTZ_TILE_MODE;
     await disableTile(tile);
     assert.equal(updates[1][`flags.${RUTZ_MODULE_ID}.show`], "both");
+    assert.equal(updates[1][`flags.${RUTZ_MODULE_ID}.tileMode`], "flat");
     assert.equal(updates[1][`flags.-=${MODULE_ID}`], null);
   });
+});
+
+test("停用时恢复 GM 接管前选择的 2D 与 upright 模式", async () => {
+  const updates = [];
+  const tile = {
+    documentName: "Tile",
+    flags: {
+      [RUTZ_MODULE_ID]: { show: "2d", tileMode: "upright" }
+    },
+    async update(data) { updates.push(data); }
+  };
+  const game = { modules: new Map([[RUTZ_MODULE_ID, { active: true, version: SUPPORTED_RUTZ_VERSION }]]) };
+  await withGlobalsAsync({ game }, async () => {
+    await enableTile(tile, { height: 1 });
+    tile.flags[MODULE_ID] = updates[0][`flags.${MODULE_ID}`];
+    tile.flags[RUTZ_MODULE_ID] = { show: "3d", tileMode: MANAGED_RUTZ_TILE_MODE };
+    await disableTile(tile);
+  });
+  assert.equal(updates[1][`flags.${RUTZ_MODULE_ID}.show`], "2d");
+  assert.equal(updates[1][`flags.${RUTZ_MODULE_ID}.tileMode`], "upright");
 });
 
 test("停用时不覆盖 GM 后续修改的 Rutz 显示值", async () => {
@@ -157,8 +317,8 @@ test("停用时不覆盖 GM 后续修改的 Rutz 显示值", async () => {
   const tile = {
     documentName: "Tile",
     flags: {
-      [MODULE_ID]: { enabled: true, _managedRutzDisplay: { wasSet: true, value: "both", managedValue: "2d" } },
-      [RUTZ_MODULE_ID]: { show: "3d" }
+      [MODULE_ID]: { enabled: true, _managedRutzDisplay: { wasSet: true, value: "both", managedValue: "3d" } },
+      [RUTZ_MODULE_ID]: { show: "2d" }
     },
     async update(data) { updates.push(data); }
   };
@@ -187,7 +347,7 @@ test("启用与渲染共用 Rutz 版本判断，版本不符时保留原图块",
     });
     assert.deepEqual(checkRutzCompatibility(), {
       compatible: false,
-      message: `立体箱体仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 2.8.2。`
+      message: `立体道具仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 2.8.2。`
     });
     await assert.rejects(enableTile(tile), /2\.8\.1.*2\.8\.2.*原图块设置未修改/);
 
@@ -204,4 +364,87 @@ test("启用与渲染共用 Rutz 版本判断，版本不符时保留原图块",
   assert.equal(updateCalls, 0);
   assert.deepEqual(tile.flags, originalFlags);
   assert.match(notices[0], /2\.8\.1.*2\.8\.2.*原图块设置未修改/);
+});
+
+test("移动或隐藏道具会刷新原生投影，适配器销毁时恢复原生入口", () => {
+  const { globals, renderer, tile, view } = makePlacementContext();
+  const rutzModule = { active: true, version: SUPPORTED_RUTZ_VERSION };
+  globals.game.modules = new Map([[RUTZ_MODULE_ID, rutzModule]]);
+  globals.canvas.visibility = { tokenVision: false };
+  tile.elevation = 0;
+  const light = { vp: new Float32Array(16) };
+  const shadowFbo = {}, mainFbo = {};
+  let framebuffer = shadowFbo;
+  let failFramebufferLookup = false;
+  const drawCalls = [];
+  const noop = () => {};
+  const lightSource = () => light;
+  const standees = noop;
+  const standeeLayout = () => [{ t: { id: "tile:tile-1" } }, { t: { id: "token-1" } }];
+  const gl = new Proxy({
+    createProgram: () => ({}),
+    createShader: () => ({}),
+    createVertexArray: () => ({}),
+    createBuffer: () => ({}),
+    getProgramParameter: () => true,
+    getShaderParameter: () => true,
+    getParameter: (name) => {
+      if (failFramebufferLookup) throw new Error("injected draw failure");
+      return name === "FRAMEBUFFER_BINDING" ? framebuffer : null;
+    },
+    drawArrays: () => drawCalls.push(framebuffer)
+  }, {
+    get(target, key) { return target[key] ?? (/^[A-Z0-9_]+$/.test(key) ? key : noop); }
+  });
+  Object.assign(renderer, {
+    gl, canvas: {}, opts: { ...renderer.opts, shadows: true }, cam: { pitch: 34 },
+    shadowFbo, shadowTex: {}, rt: { fbo: mainFbo }, shadowVersion: 0,
+    version: 0,
+    _light: lightSource, _drawStandees: standees, _standeeLayout: standeeLayout, _drawAreas: noop, destroy: noop,
+    pick: noop, _ray: noop, _pickCell: noop
+  });
+  view.renderer = renderer;
+  rutzModule.api = { view };
+  withGlobals(globals, () => {
+    assert.equal(installDioramaAdapter(view), true);
+    assert.deepEqual(renderer._standeeLayout(), [{ t: { id: "token-1" } }]);
+    assert.equal(renderer._light(), light);
+    assert.equal(renderer.shadowVersion, 1);
+    renderer._light();
+    assert.equal(renderer.shadowVersion, 1);
+    renderer._drawStandees([], {}, light, true);
+    assert.deepEqual(drawCalls, [shadowFbo]);
+    framebuffer = mainFbo;
+    renderer._drawAreas([], { vp: light.vp }, false, {});
+    assert.deepEqual(drawCalls, [shadowFbo, mainFbo, mainFbo]);
+    tile.x += 100;
+    renderer._light();
+    assert.equal(renderer.shadowVersion, 2);
+    tile.hidden = true;
+    globals.game.user.isGM = false;
+    renderer._light();
+    assert.equal(renderer.shadowVersion, 3);
+    framebuffer = shadowFbo;
+    renderer._drawStandees([], {}, light, true);
+    assert.equal(drawCalls.length, 3);
+    failFramebufferLookup = true;
+    const originalWarn = console.warn;
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args);
+    try {
+      renderer._drawAreas([], { vp: light.vp }, false, {});
+    } finally {
+      console.warn = originalWarn;
+    }
+    assert.match(String(warnings[0]?.[0]), /立体道具绘制发生错误/);
+    assert.deepEqual(renderer._standeeLayout(), [
+      { t: { id: "tile:tile-1" } },
+      { t: { id: "token-1" } }
+    ]);
+    assert.equal(renderer.version, 1);
+    renderer.destroy();
+    assert.equal(renderer._light, lightSource);
+    assert.equal(renderer._drawStandees, standees);
+    assert.equal(renderer._standeeLayout, standeeLayout);
+  });
 });

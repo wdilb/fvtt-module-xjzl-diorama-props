@@ -13,6 +13,57 @@
   color: var(--xjzl-text);
 }
 
+.xjzl-prop-tile-config {
+  min-height: 0 !important;
+}
+
+.xjzl-prop-tile-config .window-content {
+  box-sizing: border-box;
+  min-height: 0 !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+}
+
+.xjzl-prop-tile-config .rdio-tile-mode .form-fields {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.xjzl-prop-tile-config .rdio-tile-mode .form-fields > select {
+  box-sizing: border-box;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 36px;
+  padding-inline: 10px;
+}
+
+.xjzl-prop-tile-config .rdio-tile-mode .form-fields > .checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.xjzl-prop-tile-config .rdio-tile-mode.xjzl-prop-rutz-managed .form-fields {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.xjzl-prop-tile-config .rdio-tile-mode .xjzl-prop-rutz-hint {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 720px) {
+  .xjzl-prop-tile-config .rdio-tile-mode:not(.xjzl-prop-rutz-managed) .form-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .application.xjzl-prop-browser .window-content {
   box-sizing: border-box;
   min-width: 0;

@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { buildPropContactShadow, buildPropGeometry, fitPlacementToModel } from "../scripts/prop-geometry.mjs";
+import { DEFAULT_APPEARANCE, normalizeAppearance } from "../scripts/props-data.mjs";
+
+function assertValidMesh(mesh) {
+  assert.ok(mesh.length > 0);
+  assert.equal(mesh.length % 11, 0);
+  const surfaces = new Set();
+  for (let offset = 0; offset < mesh.length; offset += 11) {
+    for (let index = 0; index < 11; index++) assert.ok(Number.isFinite(mesh[offset + index]));
+    assert.ok(mesh[offset + 7] >= 0 && mesh[offset + 7] <= 1);
+    assert.ok(mesh[offset + 8] >= 0 && mesh[offset + 8] <= 1);
+    surfaces.add(mesh[offset + 9]);
+  }
+  assert.ok(surfaces.has(0));
+  assert.ok(surfaces.has(1));
+}
+
+function makePlacement(shape, { width = 1, depth = 1, height = 1 } = {}) {
+  return {
+    x: 4,
+    z: 3,
+    width,
+    depth,
+    rotation: 23,
+    height,
+    baseY: 0.5,
+    alpha: 1,
+    appearance: normalizeAppearance({
+      ...DEFAULT_APPEARANCE,
+      shape,
+      modelAspectRatio: shape === "stone-coffin" ? 2.4 : 1,
+      footprintScale: ({
+        "stone-coffin": 1.8,
+        "sealed-jar": 0.72,
+        "wooden-square-table": 0.92,
+        "wooden-stool": 0.92,
+        "bamboo-planter": 0.9,
+        "stone-well": 0.92,
+        "wooden-training-dummy": 0.9
+      })[shape] ?? 1,
+      topColor: "#8b573d",
+      sideColor: "#573627"
+    })
+  };
+}
+
+function meshBounds(mesh) {
+  const x = [], y = [], z = [];
+  for (let offset = 0; offset < mesh.length; offset += 11) {
+    x.push(mesh[offset]);
+    y.push(mesh[offset + 1]);
+    z.push(mesh[offset + 2]);
+  }
+  return {
+    width: Math.max(...x) - Math.min(...x),
+    height: Math.max(...y) - Math.min(...y),
+    depth: Math.max(...z) - Math.min(...z)
+  };
+}
+
+test("封泥酒坛旋转体输出有效顶侧网格与连续范围 UV", () => {
+  const jar = { ...makePlacement("sealed-jar", { height: 0.81 }), rotation: 0 };
+  assertValidMesh(buildPropGeometry(jar));
+  assert.ok(Math.abs(meshBounds(buildPropGeometry(jar)).width - 0.72) < 1e-5);
+  assert.equal(jar.height, 0.81);
+  assert.equal(normalizeAppearance({ shape: "sealed-jar" }).shape, "sealed-jar");
+  assert.equal(normalizeAppearance({ shape: "sealed-jar" }).footprintScale, 0.72);
+});
+
+test("雕花石棺输出有效棺形网格，能适配长方占地", () => {
+  assertValidMesh(buildPropGeometry(makePlacement("stone-coffin", { width: 2, depth: 1, height: 0.27 })));
+  assert.equal(normalizeAppearance({ shape: "stone-coffin" }).shape, "stone-coffin");
+  assert.equal(normalizeAppearance({ shape: "stone-coffin" }).modelAspectRatio, 2.4);
+  assert.equal(normalizeAppearance({ shape: "stone-coffin" }).footprintScale, 1.8);
+});
+
+test("不同 Tile 占地按模型宽深比例适配，石棺单格预览不压成方块", () => {
+  const coffin = { ...makePlacement("stone-coffin", { width: 1, depth: 1, height: 0.27 }), rotation: 0 };
+  const fittedCoffin = fitPlacementToModel(coffin);
+  assert.ok(Math.abs(fittedCoffin.width / fittedCoffin.depth - 2.4) < 1e-9);
+  assert.equal(fittedCoffin.height, 0.27);
+  const coffinBounds = meshBounds(buildPropGeometry(coffin));
+  assert.ok(Math.abs(coffinBounds.width / coffinBounds.depth - 2.4) < 1e-5);
+  assert.ok(Math.abs(coffinBounds.height - 0.27) < 1e-5);
+
+  const defaultCoffin = fitPlacementToModel({ ...coffin, width: 2, depth: 1 });
+  assert.ok(Math.abs(defaultCoffin.width - 3.6) < 1e-9);
+  assert.ok(Math.abs(defaultCoffin.depth - 1.5) < 1e-9);
+
+  const crate = fitPlacementToModel(makePlacement("beveled-box", { width: 2, depth: 1 }));
+  assert.equal(crate.width, crate.depth);
+  const stretchedCoffin = fitPlacementToModel(makePlacement("stone-coffin", { width: 3, depth: 1 }));
+  assert.ok(Math.abs(stretchedCoffin.width / stretchedCoffin.depth - 2.4) < 1e-9);
+});
+
+test("第二批五种几何有真实高度、可映射顶侧材质，盆栽叶面使用独立颜色层", () => {
+  const cases = [
+    ["wooden-square-table", { width: 2, depth: 2, height: 0.78 }],
+    ["wooden-stool", { width: 1, depth: 1, height: 0.48 }],
+    ["bamboo-planter", { width: 1, depth: 1, height: 0.88 }],
+    ["stone-well", { width: 2, depth: 2, height: 0.56 }],
+    ["wooden-training-dummy", { width: 1, depth: 1, height: 1.15 }]
+  ];
+  for (const [shape, dimensions] of cases) {
+    const placement = makePlacement(shape, dimensions);
+    const mesh = buildPropGeometry(placement);
+    assertValidMesh(mesh);
+    const bounds = meshBounds(mesh);
+    const heightTolerance = shape === "bamboo-planter" ? 0.025 : 1e-5;
+    assert.ok(Math.abs(bounds.height - dimensions.height) < heightTolerance, `${shape} height`);
+    assert.ok(bounds.width > 0.2 && bounds.depth > 0.2, `${shape} footprint`);
+    assert.ok(Math.min(...Array.from({ length: mesh.length / 11 }, (_, index) => mesh[index * 11 + 1])) >= placement.baseY - 1e-6);
+    assert.ok(buildPropContactShadow(placement, placement.baseY).length > 0);
+  }
+  const planterMesh = buildPropGeometry(makePlacement("bamboo-planter", { height: 0.88 }));
+  const surfaces = new Set(Array.from({ length: planterMesh.length / 11 }, (_, index) => planterMesh[index * 11 + 9]));
+  assert.deepEqual(surfaces, new Set([0, 1, 2]));
+  const stool = fitPlacementToModel(makePlacement("wooden-stool", { width: 1, depth: 1, height: 0.48 }));
+  assert.ok(Math.abs(stool.width / stool.depth - 1) < 1e-9);
+  assert.ok(stool.width > 0.9 && stool.depth > 0.9);
+});
+
+test("盆栽花瓣使用独立颜色且留在预设高度内", () => {
+  const planter = makePlacement("bamboo-planter", { height: 0.88 });
+  const planterMesh = buildPropGeometry(planter);
+  const flowerVertices = planterMesh.filter((red, i) => i % 11 === 3
+    && planterMesh[i + 6] === 2 && red > 0.85 && planterMesh[i + 2] > 0.5);
+  assert.ok(flowerVertices.length > 60);
+  assert.ok(meshBounds(planterMesh).height <= planter.height + 0.025);
+});

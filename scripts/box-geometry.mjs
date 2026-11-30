@@ -1,4 +1,4 @@
-import { colorToRgb } from "./props-data.mjs";
+import { colorToRgb, IRONBOUND_CRATE_SIDE_TEXTURE } from "./props-data.mjs";
 
 function ring(halfWidth, halfDepth, cut) {
   const c = Math.min(cut, halfWidth * 0.48, halfDepth * 0.48);
@@ -16,7 +16,7 @@ function shade(rgb, factor) {
 
 /**
  * 生成倒角箱体的三角形顶点，附带 UV、顶侧材质编号与侧面明暗系数。
- * `height` 与 `baseY` 使用 Rutz 的高度单位，`width/depth` 使用场景格。
+ * `width/depth` 使用格宽单位；`height/baseY` 使用同一 Rutz 渲染空间单位。
  */
 export function buildBeveledBox(placement) {
   const { appearance } = placement;
@@ -35,6 +35,8 @@ export function buildBeveledBox(placement) {
   const cos = Math.cos(rotation), sin = Math.sin(rotation);
   const topColor = colorToRgb(appearance.topColor);
   const sideColor = colorToRgb(appearance.sideColor);
+  const usesIronBands = appearance.sideTexture === IRONBOUND_CRATE_SIDE_TEXTURE;
+  const materialBands = [0, 0.09, 0.91, 1];
   const out = [];
 
   const vertex = (point, y, color, uv, surface, shadeFactor = 1) => {
@@ -58,7 +60,12 @@ export function buildBeveledBox(placement) {
       const directionShade = 0.82 + 0.16 * Math.max(0, -midpointX / Math.max(halfWidth, 1e-4) * 0.45 - midpointZ / Math.max(halfDepth, 1e-4) * 0.55);
       const bandShade = band === 0 ? 0.78 : band === 2 ? 1.12 : directionShade;
       const color = shade(sideColor, bandShade);
-      const uv00 = [0, 0], uv10 = [1, 0], uv11 = [1, 1], uv01 = [0, 1];
+      // 内置图沿竖直箱面连续映射，削角只取铁边区域，避免在铁护角重复木板和铆钉。
+      const v0 = usesIronBands ? materialBands[band] : 0;
+      const v1 = usesIronBands ? materialBands[band + 1] : 1;
+      const corner = usesIronBands && i % 2 === 1;
+      const u0 = corner ? 0.014 : 0, u1 = corner ? 0.05 : 1;
+      const uv00 = [u0, v0], uv10 = [u1, v0], uv11 = [u1, v1], uv01 = [u0, v1];
       triangle(lower[i], ys[band], lower[next], ys[band], upper[next], ys[band + 1], color, uv00, uv10, uv11, 1, bandShade);
       triangle(lower[i], ys[band], upper[next], ys[band + 1], upper[i], ys[band + 1], color, uv00, uv11, uv01, 1, bandShade);
     }

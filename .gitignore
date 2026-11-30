@@ -3,9 +3,10 @@
 /.claude
 /PROJECT_MAP.md
 
-# 本地过程文档。正式开发计划随仓库维护
+# 本地过程文档。开发计划和素材指南随仓库维护
 /docs/*
 !/docs/DEVELOPMENT_PLAN.md
+!/docs/ASSET_PROMPTS.md
 
 # 编辑器和本地构建产物
 /.idea/
