@@ -1,5 +1,8 @@
 import { disableTile, enableTile, MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
-import { installDioramaAdapter, requestDioramaFrame } from "./diorama-adapter.mjs";
+import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from "./diorama-adapter.mjs";
+import { cancelPropPlacement, installPropBrowser, openPropBrowser } from "./prop-browser.mjs";
+
+installPropBrowser();
 
 function currentView() {
   return game.modules?.get?.(RUTZ_MODULE_ID)?.api?.view ?? null;
@@ -10,12 +13,20 @@ function installCurrentView() {
   if (view) installDioramaAdapter(view);
 }
 
-/** 模组初始化：注册阶段一图块 API，并在 Rutz 创建视图后安装实例级渲染适配。 */
+/** 模组启动：注册世界预设、兼容阶段一宏，并接入 Rutz 的立体道具面板与拾取器。 */
 Hooks.on("rutzTurnMarkerPause", (source, paused) => {
-  if (source === RUTZ_MODULE_ID && paused) installCurrentView();
+  if (source !== RUTZ_MODULE_ID) return;
+  if (paused) installCurrentView();
+  else {
+    const view = currentView();
+    queueMicrotask(() => {
+      if (view && currentView() !== view) cancelPropPlacement(view);
+    });
+  }
 });
 
 Hooks.on("canvasReady", installCurrentView);
+Hooks.on("canvasTearDown", restoreTileApiPicker);
 for (const hook of ["createTile", "updateTile", "deleteTile"]) {
   Hooks.on(hook, (tile) => requestDioramaFrame(tile?.parent?.id));
 }
@@ -27,6 +38,7 @@ Hooks.once("ready", () => {
       ...(module.api ?? {}),
       enableTile,
       disableTile,
+      openPropBrowser,
       refresh: () => requestDioramaFrame(canvas?.scene?.id)
     };
   }

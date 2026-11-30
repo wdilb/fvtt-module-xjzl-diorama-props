@@ -1,8 +1,8 @@
 {
   "id": "xjzl-diorama-props",
   "title": "侠界之旅 · Diorama 立体场景物件",
-  "description": "面向 Rutz Diorama 2.5D 战术视图的独立扩展，提供立体场景物件样机。",
-  "version": "0.1.0",
+  "description": "面向 Rutz Diorama 2.5D 战术视图的独立扩展，通过原生 Tile 与外观预览器管理立体场景物件。",
+  "version": "0.2.4",
   "compatibility": {
     "minimum": "14",
     "maximum": "14"
@@ -20,5 +20,8 @@
   },
   "esmodules": [
     "scripts/main.mjs"
+  ],
+  "styles": [
+    "styles/prop-browser.css"
   ]
 }

@@ -15,7 +15,7 @@ function shade(rgb, factor) {
 }
 
 /**
- * 生成阶段一倒角木箱的三角形顶点。每个顶点包含地图空间位置、材质颜色和 Tile alpha。
+ * 生成倒角箱体的三角形顶点，附带 UV、顶侧材质编号与侧面明暗系数。
  * `height` 与 `baseY` 使用 Rutz 的高度单位，`width/depth` 使用场景格。
  */
 export function buildBeveledBox(placement) {
@@ -37,13 +37,15 @@ export function buildBeveledBox(placement) {
   const sideColor = colorToRgb(appearance.sideColor);
   const out = [];
 
-  const vertex = (point, y, color) => {
+  const vertex = (point, y, color, uv, surface, shadeFactor = 1) => {
     const x = placement.x + point[0] * cos - point[1] * sin;
     const z = placement.z + point[0] * sin + point[1] * cos;
-    out.push(x, y, z, color[0], color[1], color[2], placement.alpha);
+    out.push(x, y, z, color[0], color[1], color[2], placement.alpha, uv[0], uv[1], surface, shadeFactor);
   };
-  const triangle = (a, ay, b, by, c, cy, color) => {
-    vertex(a, ay, color); vertex(b, by, color); vertex(c, cy, color);
+  const triangle = (a, ay, b, by, c, cy, color, uvA, uvB, uvC, surface, shadeFactor = 1) => {
+    vertex(a, ay, color, uvA, surface, shadeFactor);
+    vertex(b, by, color, uvB, surface, shadeFactor);
+    vertex(c, cy, color, uvC, surface, shadeFactor);
   };
 
   // 四圈轮廓形成底部倒角、箱身与顶部收边。
@@ -56,14 +58,20 @@ export function buildBeveledBox(placement) {
       const directionShade = 0.82 + 0.16 * Math.max(0, -midpointX / Math.max(halfWidth, 1e-4) * 0.45 - midpointZ / Math.max(halfDepth, 1e-4) * 0.55);
       const bandShade = band === 0 ? 0.78 : band === 2 ? 1.12 : directionShade;
       const color = shade(sideColor, bandShade);
-      triangle(lower[i], ys[band], lower[next], ys[band], upper[next], ys[band + 1], color);
-      triangle(lower[i], ys[band], upper[next], ys[band + 1], upper[i], ys[band + 1], color);
+      const uv00 = [0, 0], uv10 = [1, 0], uv11 = [1, 1], uv01 = [0, 1];
+      triangle(lower[i], ys[band], lower[next], ys[band], upper[next], ys[band + 1], color, uv00, uv10, uv11, 1, bandShade);
+      triangle(lower[i], ys[band], upper[next], ys[band + 1], upper[i], ys[band + 1], color, uv00, uv11, uv01, 1, bandShade);
     }
   }
 
   // 分片顶面在斜视与俯视中都保留完整轮廓。
   const center = [0, 0];
-  for (let i = 0; i < 8; i++) triangle(center, ys[3], top[i], ys[3], top[(i + 1) % 8], ys[3], topColor);
+  const topUv = (point) => [point[0] / (halfWidth * 2) + 0.5, point[1] / (halfDepth * 2) + 0.5];
+  for (let i = 0; i < 8; i++) {
+    const next = (i + 1) % 8;
+    triangle(center, ys[3], top[i], ys[3], top[next], ys[3], topColor,
+      topUv(center), topUv(top[i]), topUv(top[next]), 0);
+  }
 
   return new Float32Array(out);
 }

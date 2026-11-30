@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectPlacements, installDioramaAdapter } from "../scripts/diorama-adapter.mjs";
+import { collectPlacements, installDioramaAdapter, intersectPlacementRay, placementContainsPoint } from "../scripts/diorama-adapter.mjs";
 import {
   checkRutzCompatibility,
+  disableTile,
   enableTile,
   MODULE_ID,
   RUTZ_MODULE_ID,
@@ -103,6 +104,68 @@ test("无效 viewTiles 才回退到旧 hideTiles 字段", () => {
   withGlobals(globals, () => assert.deepEqual(collectPlacements(renderer, view), []));
 });
 
+test("背景偏移时预览角点沿用 Rutz 对齐原点，不重复叠加偏移", () => {
+  const { globals, renderer, view, tile } = makePlacementContext();
+  globals.canvas.dimensions.sceneX = 25;
+  globals.canvas.dimensions.sceneY = 25;
+  globals.canvas.tiles.controlled = [{ document: tile }];
+  view.cfg = { tiles: { marks: () => [{ pts: [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]] }] } };
+  withGlobals(globals, () => {
+    const [placement] = collectPlacements(renderer, view);
+    assert.ok(placement);
+    assert.equal(placement.x, 1.5);
+    assert.equal(placement.z, 1.5);
+  });
+});
+
+test("立体箱体拾取按高度和旋转后的实体边界命中", () => {
+  const placement = { x: 2, z: 3, width: 4, depth: 1, rotation: 90, baseY: 0, height: 1.5 };
+  assert.equal(placementContainsPoint(placement, 2, 4.8), true);
+  assert.equal(placementContainsPoint(placement, 3.2, 3), false);
+  assert.equal(intersectPlacementRay([2, 0.7, 6], [0, 0, -1], placement), 1);
+  assert.equal(intersectPlacementRay([2, 2, 3], [0, -1, 0], placement), 0.5);
+  assert.equal(intersectPlacementRay([4, 0.7, 3], [0, 0, -1], placement), Infinity);
+});
+
+test("启用和停用立体外观时记录并恢复原始 Rutz 显示值", async () => {
+  const updates = [];
+  const tile = {
+    documentName: "Tile",
+    flags: { [RUTZ_MODULE_ID]: { show: "both" } },
+    async update(data) { updates.push(data); }
+  };
+  const game = { modules: new Map([[RUTZ_MODULE_ID, { active: true, version: SUPPORTED_RUTZ_VERSION }]]) };
+  await withGlobalsAsync({ game }, async () => {
+    await enableTile(tile, { height: 1.25 });
+    assert.equal(updates[0][`flags.${RUTZ_MODULE_ID}.show`], "2d");
+    assert.deepEqual(updates[0][`flags.${MODULE_ID}`]._managedRutzDisplay, {
+      wasSet: true,
+      value: "both",
+      managedValue: "2d"
+    });
+
+    tile.flags[MODULE_ID] = updates[0][`flags.${MODULE_ID}`];
+    tile.flags[RUTZ_MODULE_ID].show = "2d";
+    await disableTile(tile);
+    assert.equal(updates[1][`flags.${RUTZ_MODULE_ID}.show`], "both");
+    assert.equal(updates[1][`flags.-=${MODULE_ID}`], null);
+  });
+});
+
+test("停用时不覆盖 GM 后续修改的 Rutz 显示值", async () => {
+  const updates = [];
+  const tile = {
+    documentName: "Tile",
+    flags: {
+      [MODULE_ID]: { enabled: true, _managedRutzDisplay: { wasSet: true, value: "both", managedValue: "2d" } },
+      [RUTZ_MODULE_ID]: { show: "3d" }
+    },
+    async update(data) { updates.push(data); }
+  };
+  await disableTile(tile);
+  assert.deepEqual(updates[0], { [`flags.-=${MODULE_ID}`]: null });
+});
+
 test("启用与渲染共用 Rutz 版本判断，版本不符时保留原图块", async () => {
   const originalFlags = {
     [RUTZ_MODULE_ID]: { show: "both" },
@@ -124,7 +187,7 @@ test("启用与渲染共用 Rutz 版本判断，版本不符时保留原图块",
     });
     assert.deepEqual(checkRutzCompatibility(), {
       compatible: false,
-      message: `箱体样机仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 2.8.2。`
+      message: `立体箱体仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 2.8.2。`
     });
     await assert.rejects(enableTile(tile), /2\.8\.1.*2\.8\.2.*原图块设置未修改/);
 

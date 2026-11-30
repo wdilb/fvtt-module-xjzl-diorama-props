@@ -1,4 +1,4 @@
-/** 本模组的 Tile 外观数据和阶段一调试 API。 */
+/** 本模组的 Tile 外观数据和兼容阶段一宏的公开 API。 */
 export const MODULE_ID = "xjzl-diorama-props";
 export const RUTZ_MODULE_ID = "rutz-diorama";
 export const SUPPORTED_RUTZ_VERSION = "2.8.1";
@@ -11,7 +11,7 @@ export function checkRutzCompatibility(module = globalThis.game?.modules?.get?.(
   if (module.version !== SUPPORTED_RUTZ_VERSION) {
     return {
       compatible: false,
-      message: `箱体样机仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 ${module.version ?? "未知"}。`
+      message: `立体箱体仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 ${module.version ?? "未知"}。`
     };
   }
   return { compatible: true, message: "" };
@@ -24,7 +24,9 @@ export const DEFAULT_APPEARANCE = Object.freeze({
   height: 0.9,
   bevel: 0.08,
   topColor: "#b7834d",
-  sideColor: "#68452f"
+  sideColor: "#68452f",
+  topTexture: "",
+  sideTexture: ""
 });
 
 const COLOR_PATTERN = /^#[\da-f]{6}$/i;
@@ -40,8 +42,17 @@ export function normalizeAppearance(source = {}) {
     height: Number.isFinite(height) ? Math.min(4, Math.max(0.05, height)) : DEFAULT_APPEARANCE.height,
     bevel: Number.isFinite(bevel) ? Math.min(0.2, Math.max(0, bevel)) : DEFAULT_APPEARANCE.bevel,
     topColor: COLOR_PATTERN.test(source.topColor) ? source.topColor : DEFAULT_APPEARANCE.topColor,
-    sideColor: COLOR_PATTERN.test(source.sideColor) ? source.sideColor : DEFAULT_APPEARANCE.sideColor
+    sideColor: COLOR_PATTERN.test(source.sideColor) ? source.sideColor : DEFAULT_APPEARANCE.sideColor,
+    topTexture: normalizeTexturePath(source.topTexture),
+    sideTexture: normalizeTexturePath(source.sideTexture)
   };
+}
+
+/** 清理并限制贴图资源路径；空路径表示沿用分色回退。 */
+export function normalizeTexturePath(path) {
+  if (typeof path !== "string") return "";
+  const normalized = path.trim();
+  return normalized.length <= 1024 ? normalized : "";
 }
 
 /** 获取 TileDocument 上的本模组外观配置；未启用或版本不支持时返回 null。 */
@@ -66,7 +77,7 @@ function asTileDocument(tile) {
 export async function enableTile(tile, options = {}) {
   const compatibility = checkRutzCompatibility();
   if (!compatibility.compatible) {
-    const message = `无法启用箱体样机：${compatibility.message}原图块设置未修改。`;
+    const message = `无法启用立体箱体：${compatibility.message}原图块设置未修改。`;
     globalThis.ui?.notifications?.error?.(message);
     throw new Error(message);
   }
