@@ -1,7 +1,9 @@
 import { disableTile, enableTile, MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
 import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from "./diorama-adapter.mjs";
+import { initDioramaCompat, installDioramaFootprintPickPatch, installDioramaRendererFxPatch } from "./diorama-compat.mjs";
 import { cancelPropPlacement, installPropBrowser, openPropBrowser } from "./prop-browser.mjs";
 
+initDioramaCompat();
 installPropBrowser();
 
 function currentView() {
@@ -10,7 +12,10 @@ function currentView() {
 
 function installCurrentView() {
   const view = currentView();
-  if (view) installDioramaAdapter(view);
+  if (!view) return;
+  installDioramaAdapter(view);
+  installDioramaFootprintPickPatch(view.renderer);
+  installDioramaRendererFxPatch(view.renderer);
 }
 
 /** 模组启动：注册世界预设和启停 API，并接入 Rutz 的立体道具面板与拾取器。 */

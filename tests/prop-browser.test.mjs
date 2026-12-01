@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { applyAppearanceToTileTargets, BUILTIN_PRESETS, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
+import { applyAppearanceToTileTargets, BUILTIN_PRESETS, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
 import { DEFAULT_APPEARANCE, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
 
 async function withGlobalsAsync(values, callback) {
@@ -227,6 +227,23 @@ test("摆放等待与当前场景和楼层匹配的 Rutz 地图标识", () => {
   assert.equal(placementMapIsReady(singleLevelView, "scene-1", "only-level", { levels: [{ id: "only-level" }] }), true);
 });
 
+test("道具起点关闭脚底 Token 回退，但保留原生命中选项", () => {
+  let received;
+  const view = {
+    _xy: ({ clientX, clientY }) => [clientX + 1, clientY + 2],
+    renderer: { pick: (x, y, options) => {
+      received = { x, y, options };
+      return { type: "cell", col: 3, row: 4 };
+    } }
+  };
+  assert.deepEqual(pickPlacementStart(view, 100, 200), { type: "cell", col: 3, row: 4 });
+  assert.deepEqual(received, {
+    x: 101,
+    y: 202,
+    options: { doors: false, tokenFootprintFallback: false }
+  });
+});
+
 test("拖拽范围按首尾格子包含计算，单击仍为单格", () => {
   assert.deepEqual(placementCellBounds({ col: 2, row: 3 }, { col: 4, row: 5 }), {
     left: 2, top: 3, width: 3, height: 3, right: 5, bottom: 6
@@ -367,14 +384,12 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     getBoundingClientRect() { return { left: 100, top: 50 }; }
   };
   const viewRoot = { isConnected: true, append() {}, getBoundingClientRect() { return { left: 100, top: 50 }; } };
-  let hitAt = () => ({ type: "token" });
-  let groundHitAt = () => null;
+  let groundHitAt = () => ({ type: "token", id: "token-1" });
   const groundPickOptions = [];
   const view = {
     root: viewRoot,
     canvas: placementCanvas,
     _historyKey: "scene-1|level-1",
-    pickAt: (x, y) => hitAt(x, y),
     _xy: ({ clientX, clientY }) => [clientX - 100, clientY - 50],
     renderer: {
       groundAt: () => 0,
@@ -446,14 +461,12 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(prevented, true);
     assert.equal(stopped, true);
 
-    hitAt = (x, y) => {
+    groundHitAt = (x, y) => {
       if (x === 40 && y === 60) return { type: "cell", col: 2, row: 3 };
       if (x === 41 && y === 60) return { type: "cell", col: 3, row: 3 };
+      if (x === 90 && y === 100) return { type: "cell", col: 4, row: 5 };
       return { type: "token", id: "token-1" };
     };
-    groundHitAt = (x, y) => x === 90 && y === 100
-      ? { type: "cell", col: 4, row: 5 }
-      : null;
     const pointerEvent = (type, x, y) => ({
       type,
       button: 0,
@@ -475,8 +488,11 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(previewData.x, 350);
     assert.equal(previewData.y, 450);
     assert.deepEqual(previewData.levels, ["level-1"]);
-    assert.equal(groundPickOptions.length, 2);
-    assert.ok(groundPickOptions.every((options) => options.tokens === false && options.doors === false));
+    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 2);
+    assert.ok(groundPickOptions.filter((options) => options.tokens === false)
+      .every((options) => options.tokens === false && options.doors === false));
+    assert.ok(groundPickOptions.filter((options) => options.tokenFootprintFallback === false)
+      .every((options) => options.doors === false), "摆放起点仍走 Rutz 原生命中并跳过脚底回退");
     assert.equal(windowListeners.has("pointerdown"), false);
 
     controls.enabled.checked = true;
@@ -493,7 +509,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(previewData.flags[MODULE_ID]._managedRutzDisplay.managedValue, "3d");
     assert.equal(previewData.x, 250);
     assert.equal(previewData.y, 350);
-    assert.equal(groundPickOptions.length, 2);
+    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 2);
 
     assert.equal(openPropBrowser(view), true);
     const browserContext = await app._prepareContext({});

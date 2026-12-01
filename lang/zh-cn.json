@@ -1,0 +1,24 @@
+{
+  "XJZL": {
+    "DioramaProps": {
+      "Settings": {
+        "HitEffects": {
+          "Name": "2.5D 受击特效",
+          "Hint": "仅控制当前客户端的 2.5D Token 动作、染色和粒子；飘字及系统普通受击表现仍按原设置运行。"
+        },
+        "AuraParticles": {
+          "Name": "2.5D 光环动态特效",
+          "Hint": "关闭后使用静态贴地光环，保留覆盖格、名称与放置预览。"
+        },
+        "UltimateRecoil": {
+          "Name": "2.5D 绝招镜头反冲",
+          "Hint": "仅关闭 2.5D 战场与演出覆盖层的镜头反冲，不改变绝招演出内容与时序。"
+        },
+        "FxMaster": {
+          "Name": "2.5D FXMaster 兼容增强",
+          "Hint": "增强 2.5D 视图中的 FXMaster / FXMaster+ 滤镜、粒子叠加和区域遮罩；关闭后恢复 Rutz 原有显示。"
+        }
+      }
+    }
+  }
+}

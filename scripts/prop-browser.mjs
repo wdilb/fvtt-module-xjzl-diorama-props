@@ -20,6 +20,7 @@ import {
   readAppearance
 } from "./props-data.mjs";
 import { fitPlacementToModel } from "./prop-geometry.mjs";
+import { placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
 
 export const CUSTOM_PRESETS_SETTING = "customPresets";
 
@@ -427,17 +428,7 @@ export function placementLevelDefaults(level, scene) {
   };
 }
 
-function sceneHasMultipleLevels(scene) {
-  const levels = scene?.levels;
-  return (levels?.size ?? levels?.contents?.length ?? levels?.length ?? 0) > 1;
-}
-
-/** 按 Rutz 的单层/多层规则判断战术视图是否已加载当前场景地图。 */
-export function placementMapIsReady(view, sceneId, levelId, scene) {
-  if (!sceneId) return false;
-  const mapLevelId = sceneHasMultipleLevels(scene) ? levelId : null;
-  return view?._historyKey === `${sceneId}|${mapLevelId ?? ""}`;
-}
+export { placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
 
 /** 计算从起点到终点的包含式格子范围；单击结果为一个格子。 */
 export function placementCellBounds(start, end) {
@@ -499,6 +490,13 @@ function pickPlacementGround(view, clientX, clientY) {
   const point = view?._xy?.({ clientX, clientY });
   if (!Array.isArray(point) || point.length < 2 || !point.slice(0, 2).every(Number.isFinite)) return null;
   return view.renderer?.pick?.(point[0], point[1], { tokens: false, doors: false }) ?? null;
+}
+
+/** 道具起点保留 Rutz 原生立牌与道具命中，只关闭地面格上的 Token 脚底回退。 */
+export function pickPlacementStart(view, clientX, clientY) {
+  const point = view?._xy?.({ clientX, clientY });
+  if (!Array.isArray(point) || point.length < 2 || !point.slice(0, 2).every(Number.isFinite)) return null;
+  return view.renderer?.pick?.(point[0], point[1], { doors: false, tokenFootprintFallback: false }) ?? null;
 }
 
 function configurePropTileConfig(application, element) {
@@ -1026,7 +1024,7 @@ function armTilePlacement(view, preset, appearance) {
     // 摆放期间的画布指针手势均由本监听消费，避免无效命中继续触发 XJZL/Rutz 原生手势。
     event.preventDefault();
     event.stopImmediatePropagation();
-    const hit = view.pickAt?.(event.clientX, event.clientY);
+    const hit = pickPlacementStart(view, event.clientX, event.clientY);
     if (hit?.type !== "cell") {
       ui.notifications.warn("请在地面格子上开始摆放；按住左键拖动可设置占地，按 Escape 可取消。");
       return;

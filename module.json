@@ -1,8 +1,15 @@
 {
   "id": "xjzl-diorama-props",
-  "title": "侠界之旅 · Diorama 立体场景物件",
-  "description": "面向 Rutz Diorama 2.5D 战术视图的独立扩展，通过原生 Tile 与外观预览器管理立体场景物件。",
-  "version": "0.2.4",
+  "title": "侠界之旅 · Diorama 战术视图扩展",
+  "description": "扩展 Rutz Diorama 2.5D 战术视图，提供立体道具、侠界之旅交互与战斗视觉适配，以及 FXMaster 天气、滤镜和粒子兼容。",
+  "version": "1.0.0",
+  "languages": [
+    {
+      "lang": "cn",
+      "name": "简体中文",
+      "path": "lang/zh-cn.json"
+    }
+  ],
   "compatibility": {
     "minimum": "14",
     "maximum": "14"
@@ -13,7 +20,8 @@
         "id": "rutz-diorama",
         "type": "module",
         "compatibility": {
-          "minimum": "2.8.1"
+          "minimum": "2.8.1",
+          "maximum": "2.8.1"
         }
       }
     ]
