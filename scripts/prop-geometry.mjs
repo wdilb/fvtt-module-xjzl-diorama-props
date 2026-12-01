@@ -1,5 +1,9 @@
 import { buildBeveledBox } from "./box-geometry.mjs";
-import { CARVED_COFFIN_TOP_TEXTURE, colorToRgb, TAVERN_WOOD_SIDE_TEXTURE } from "./props-data.mjs";
+import {
+  CARVED_COFFIN_TOP_TEXTURE,
+  colorToRgb,
+  TAVERN_WOOD_SIDE_TEXTURE
+} from "./props-data.mjs";
 
 const TABLE_LEG_OFFSET = 0.39;
 const TABLE_LEG_SIZE = 0.085;
@@ -9,6 +13,11 @@ const TABLE_LEG_UV = [0.01, 0.025, 0.104, 0.71];
 const TABLE_APRON_UV = [0.14, 0.43, 0.49, 0.71];
 const TABLE_FACE_SHADES = [0.9, 0.78, 0.86, 1];
 const FULL_UV = [0, 0, 1, 1];
+/** 与坡面采样共用的巨石底缘坐标，顺序必须与底环网格一致。 */
+export const MOUNTAIN_BOULDER_SUPPORT_POINTS = Object.freeze([
+  [-0.40, -0.28], [-0.26, -0.47], [0.08, -0.50], [0.34, -0.39], [0.49, -0.14],
+  [0.45, 0.22], [0.22, 0.41], [-0.10, 0.49], [-0.38, 0.34], [-0.50, 0.04]
+].map((point) => Object.freeze(point)));
 
 function shade(rgb, factor) {
   return rgb.map((channel) => Math.min(1, Math.max(0, channel * factor)));
@@ -180,21 +189,23 @@ export function buildWoodenSquareTable(placement) {
   const { out, vertex } = createBuilder(placement);
   const topColor = colorToRgb(appearance.topColor), sideColor = colorToRgb(appearance.sideColor);
   const useAtlas = appearance.sideTexture === TAVERN_WOOD_SIDE_TEXTURE;
+  const longTable = width > depth * 1.5;
   const frameTop = baseY + height * 0.83;
   const edgeOptions = { topColor, sideColor, sideShades: TABLE_FACE_SHADES };
   addCuboid(vertex, { ...edgeOptions, width: width * 0.98, depth: depth * 0.98,
-    bottomY: baseY + height * 0.82, topY: baseY + height, rotateTopUv: !useAtlas, sideUv: useAtlas ? TABLE_EDGE_UV : FULL_UV });
+    bottomY: baseY + height * 0.82, topY: baseY + height,
+    rotateTopUv: longTable || !useAtlas, sideUv: useAtlas ? TABLE_EDGE_UV : FULL_UV });
 
   for (const xSign of [-1, 1]) for (const zSign of [-1, 1]) {
     addCuboid(vertex, { ...edgeOptions, x: xSign * width * TABLE_LEG_OFFSET, z: zSign * depth * TABLE_LEG_OFFSET,
-      width: width * TABLE_LEG_SIZE, depth: depth * TABLE_LEG_SIZE, bottomY: baseY, topY: frameTop,
+      width: (longTable ? depth : width) * TABLE_LEG_SIZE, depth: depth * TABLE_LEG_SIZE, bottomY: baseY, topY: frameTop,
       topSurface: 2, sideUv: useAtlas ? TABLE_LEG_UV : FULL_UV });
   }
   const apron = { ...edgeOptions, bottomY: baseY + height * 0.64, topY: frameTop, topSurface: 2,
     sideUv: useAtlas ? TABLE_APRON_UV : FULL_UV };
   for (const sign of [-1, 1]) {
     addCuboid(vertex, { ...apron, z: sign * depth * TABLE_LEG_OFFSET, width: width * 0.71, depth: depth * 0.052 });
-    addCuboid(vertex, { ...apron, x: sign * width * TABLE_LEG_OFFSET, width: width * 0.052, depth: depth * 0.71 });
+    addCuboid(vertex, { ...apron, x: sign * width * TABLE_LEG_OFFSET, width: (longTable ? depth : width) * 0.052, depth: depth * 0.71 });
   }
   return new Float32Array(out);
 }
@@ -202,11 +213,18 @@ export function buildWoodenSquareTable(placement) {
 const CONTACT_BOUNDS = {
   "sealed-jar": [0.32, 0.32],
   "bamboo-planter": [0.40, 0.40],
+  "grass-planter": [0.40, 0.40],
+  "flower-planter": [0.40, 0.40],
+  "stone-lantern": [0.40, 0.40],
   "wooden-stool": [0.46, 0.46],
-  "wooden-training-dummy": [0.33, 0.33]
+  "wooden-training-dummy": [0.33, 0.33],
+  "mountain-pine": [0.23, 0.22],
+  "mountain-boulder": [0.52, 0.40],
+  "cherry-blossom-tree": [0.19, 0.20],
+  "weeping-willow": [0.21, 0.21]
 };
 
-/** 为落地道具生成接触阴影。桌凳按各自的支脚位置绘制，浮空道具交由场景投影。 */
+/** 为落地道具生成接触阴影。支脚和各块岩石分别落影，浮空道具交由场景投影。 */
 export function buildPropContactShadow(placement, groundY) {
   if (!Number.isFinite(groundY) || Math.abs(placement.baseY - groundY) > 0.02) return null;
   const fitted = fitPlacementToModel(placement);
@@ -215,21 +233,29 @@ export function buildPropContactShadow(placement, groundY) {
   const y = groundY + 0.003;
   const color = colorToRgb("#393129");
   const uv = [0, 0];
-  const addShadow = (x, z, rx, rz, opacity, segments) => {
+  const addShadow = (x, z, rx, rz, opacity, segments, floorY = y) => {
     const perimeter = (i) => {
       const angle = i / segments * Math.PI * 2;
       return [x + Math.cos(angle) * rx, z + Math.sin(angle) * rz];
     };
     for (let i = 0; i < segments; i++) {
-      vertex([x, z], y, color, uv, 2, 1, opacity);
-      vertex(perimeter(i), y, color, uv, 2, 1, 0);
-      vertex(perimeter(i + 1), y, color, uv, 2, 1, 0);
+      vertex([x, z], floorY, color, uv, 2, 1, opacity);
+      vertex(perimeter(i), floorY, color, uv, 2, 1, 0);
+      vertex(perimeter(i + 1), floorY, color, uv, 2, 1, 0);
     }
   };
+  if (shape === "weathered-rock-cluster") {
+    for (const [i, [x, z, w, d]] of ROCK_CLUSTER_LAYOUT.entries()) {
+      addShadow(x * width, z * depth, w * width * 0.58, d * depth * 0.61, 0.38, 16,
+        y + (placement.terrainOffsets?.[i]?.[0] ?? 0));
+    }
+    return new Float32Array(out);
+  }
   const isStool = shape === "wooden-stool";
   const hasFeet = isStool || shape === "wooden-square-table";
   const [rx, rz] = CONTACT_BOUNDS[shape] ?? [0.57, 0.55];
-  addShadow(width * 0.026, depth * 0.028, width * rx, depth * rz, hasFeet ? 0.24 : 0.42, 24);
+  addShadow(width * 0.026, depth * (shape === "mountain-pine" ? 0.10 : 0.028),
+    width * rx, depth * rz, hasFeet ? 0.24 : 0.42, 24);
   if (hasFeet) {
     const footX = isStool ? 0.37 : TABLE_LEG_OFFSET;
     const footZ = isStool ? 0.37 : TABLE_LEG_OFFSET;
@@ -240,13 +266,15 @@ export function buildPropContactShadow(placement, groundY) {
   return new Float32Array(out);
 }
 
-/** 生成一格木凳的方形坐面、四条外撇凳腿与围合横撑。 */
+/** 生成木凳坐面、四条外撇凳腿与围合横撑，长凳的腿宽按短边计算。 */
 export function buildWoodenStool(placement) {
   const { appearance, width, depth, height, baseY } = placement;
   if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
   const { out, vertex } = createBuilder(placement);
   const topColor = colorToRgb(appearance.topColor), sideColor = colorToRgb(appearance.sideColor);
   const useAtlas = appearance.sideTexture === TAVERN_WOOD_SIDE_TEXTURE;
+  const longSeat = width > depth * 1.5;
+  const crossSection = longSeat ? depth : width;
   const materials = { topColor, sideColor, sideShades: TABLE_FACE_SHADES };
 
   for (const xSign of [-1, 1]) for (const zSign of [-1, 1]) {
@@ -255,7 +283,7 @@ export function buildWoodenStool(placement) {
       z: zSign * depth * 0.33,
       bottomX: xSign * width * 0.37,
       bottomZ: zSign * depth * 0.37,
-      width: width * 0.12,
+      width: crossSection * 0.12,
       depth: depth * 0.12,
       bottomY: baseY,
       topY: baseY + height * 0.8,
@@ -280,7 +308,7 @@ export function buildWoodenStool(placement) {
   for (const xSign of [-1, 1]) {
     addCuboid(vertex, {
       x: xSign * width * 0.33,
-      width: width * 0.075,
+      width: crossSection * 0.075,
       depth: depth * 0.67,
       bottomY: baseY + height * 0.52,
       topY: baseY + height * 0.72,
@@ -301,11 +329,9 @@ export function buildWoodenStool(placement) {
   return new Float32Array(out);
 }
 
-/** 生成青瓷盆、带节竹秆与错落的开花枝。花和竹叶共用顶点颜色层。 */
-export function buildBambooPlanter(placement) {
+/** 绘制各盆栽共用的青瓷盆、盆沿和泥土，并返回种植高度。 */
+function addPlanterPot(vertex, placement) {
   const { appearance, width, depth, height } = placement;
-  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
-  const { out, vertex } = createBuilder(placement);
   const sideColor = colorToRgb(appearance.sideColor), topColor = colorToRgb(appearance.topColor);
   const rimColor = colorToRgb("#cdbd9d");
   const radius = Math.min(width, depth) * 0.5;
@@ -358,7 +384,15 @@ export function buildBambooPlanter(placement) {
       uv(soilCenter.point), uv(point0), uv(point1), 0);
   }
 
-  const soilTop = soilY + height * 0.015;
+  return { soilTop: soilY + height * 0.015, radius };
+}
+
+/** 生成青瓷盆、带节竹秆与错落的开花枝。花和竹叶共用顶点颜色层。 */
+export function buildBambooPlanter(placement) {
+  const { width, depth, height } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const { soilTop, radius } = addPlanterPot(vertex, placement);
   const culms = [
     { x: -0.14, z: -0.08, dx: -0.15, dz: -0.1, h: 0.43 },
     { x: 0.08, z: -0.12, dx: 0.06, dz: -0.15, h: 0.47 },
@@ -420,6 +454,114 @@ export function buildBambooPlanter(placement) {
     const bloomRadius = size * radius * 2;
     addBlossom(vertex, bloom, bloomRadius, Math.min(bloomRadius, height * (1 - level)), color, pollen, phase);
   }
+  return new Float32Array(out);
+}
+
+/** 以折面和渐细的宽度绘制兰叶，分段控制叶片弧度。 */
+function addArchingBlade(vertex, [x, y, z], angle, reach, lift, width, color) {
+  const dx = Math.cos(angle), dz = Math.sin(angle);
+  const rows = [[0, 0.08], [0.28, 0.84], [0.58, 1], [0.84, 0.48], [1, 0]].map(([t, span]) => {
+    const spread = width * span * 0.5;
+    const rise = lift * Math.sin(t * Math.PI * 0.73);
+    const point = [x + dx * reach * t, z + dz * reach * t];
+    return [-1, 0, 1].map((side) => ({
+      point: [point[0] - dz * spread * side, point[1] + dx * spread * side],
+      y: y + rise - Math.abs(side) * spread * 0.35
+    }));
+  });
+  const uv = [0, 0];
+  for (let i = 1; i < rows.length; i++) {
+    for (let j = 0; j < 2; j++) {
+      const from = rows[i - 1], to = rows[i];
+      const tint = shade(color, j === 0 ? 0.82 + i * 0.025 : 0.96 + i * 0.026);
+      triangle(vertex, from[j], to[j], from[j + 1], tint, uv, uv, uv, 2);
+      if (i < rows.length - 1) triangle(vertex, from[j + 1], to[j], to[j + 1], tint, uv, uv, uv, 2);
+    }
+  }
+}
+
+/** 以同一口青瓷盆承托弧形兰叶，花卉款在叶层间增添错落的花序。 */
+function buildLeafPlanter(placement) {
+  const { appearance, width, depth, height, baseY } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const { soilTop, radius } = addPlanterPot(vertex, placement);
+  const flowering = appearance.shape === "flower-planter";
+  const leafColors = [[0.38, 0.47, 0.29], [0.51, 0.56, 0.34], [0.32, 0.46, 0.34], [0.60, 0.63, 0.39]];
+  const tufts = [[0.03, -0.10], [-0.29, -0.14], [0.31, -0.17], [0.26, 0.30], [-0.28, 0.25]];
+  for (const [index, [x, z]] of tufts.entries()) {
+    for (let blade = 0; blade < (flowering ? 4 : 6); blade++) {
+      const seed = index * 7 + blade;
+      const angle = index * 2.2 + blade * 2.399;
+      const reach = radius * (0.36 + 0.38 * (0.5 + 0.5 * Math.sin(seed * 4.21)));
+      const lift = height * (0.16 + (flowering ? 0.18 : 0.30) * (0.5 + 0.5 * Math.cos(seed * 2.15)));
+      addArchingBlade(vertex, [x * radius, soilTop, z * radius], angle, reach, lift,
+        radius * (0.14 + 0.085 * Math.sin(seed * 1.82) ** 2), leafColors[seed % leafColors.length]);
+    }
+  }
+  if (flowering) {
+    const rose = [[0.85, 0.59, 0.61], [0.68, 0.43, 0.46]];
+    const cream = [[0.91, 0.79, 0.60], [0.76, 0.62, 0.44]];
+    const pollen = [0.70, 0.49, 0.26];
+    const blooms = [[-0.43, 0.14, 0.87, 0.22, rose], [0.23, 0.40, 0.86, 0.22, cream],
+      [0.43, -0.22, 0.92, 0.24, rose], [-0.12, -0.33, 0.95, 0.25, cream], [-0.05, 0.04, 0.91, 0.21, rose]];
+    for (const [index, [x, z, level, size, petals]] of blooms.entries()) {
+      const bloom = [x * radius, baseY + level * height, z * radius];
+      const root = [bloom[0] * 0.39, soilTop, bloom[2] * 0.39];
+      const stemEnd = [bloom[0] * 0.70, bloom[1] - height * 0.13, bloom[2] * 0.72];
+      const stem = { segments: 5, sideSurface: 2, capSurface: 2 };
+      addCylinder(vertex, root, stemEnd, radius * 0.032, leafColors[2], stem);
+      addCylinder(vertex, stemEnd, bloom, radius * 0.024, leafColors[0], stem);
+      addBlossom(vertex, bloom, radius * size, height * 0.078, petals, pollen, index * 0.73);
+    }
+  }
+  return new Float32Array(out);
+}
+
+/** 以石脚承托带窗火室和斜面石顶，暖色窗面仅用于视觉表现。 */
+function buildStoneLantern(placement) {
+  const { appearance, width, depth, height, baseY } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const topColor = colorToRgb(appearance.topColor), sideColor = colorToRgb(appearance.sideColor);
+  const outline = [[-0.37, -0.5], [0.37, -0.5], [0.5, -0.37], [0.5, 0.37],
+    [0.37, 0.5], [-0.37, 0.5], [-0.5, 0.37], [-0.5, -0.37]];
+  const y = (level) => baseY + height * level;
+  const topUv = ({ point }) => [0.5 + point[0] / width, 0.5 + point[1] / depth];
+  const stoneStrip = [0.132, 0.581, 0.237, 0.964];
+  const lighting = [0.87, 0.82, 0.87, 0.92, 1.02, 1.04, 0.98, 0.94];
+  const profile = (sections, roof = false) => {
+    const rings = sections.map(([level, scale]) => outline.map(([x, z]) => ({
+      point: [x * width * scale, z * depth * scale], y: y(level)
+    })));
+    for (let row = 1; row < rings.length; row++) {
+      const from = rings[row - 1], to = rings[row];
+      for (let i = 0; i < outline.length; i++) {
+        const j = (i + 1) % outline.length;
+        const factor = lighting[i];
+        if (roof && row >= 3) {
+          const tint = shade(topColor, factor);
+          triangle(vertex, from[i], from[j], to[j], tint, topUv(from[i]), topUv(from[j]), topUv(to[j]), 0);
+          if (sections[row][1] > 0) triangle(vertex, from[i], to[j], to[i], tint, topUv(from[i]), topUv(to[j]), topUv(to[i]), 0);
+        } else {
+          addVerticalFace(vertex, from[i], from[j], to[j], to[i], shade(sideColor, factor), 1, factor, stoneStrip);
+        }
+      }
+    }
+  };
+  profile([[0, 0.69], [0.036, 0.81], [0.11, 0.81], [0.16, 0.67], [0.18, 0.38], [0.22, 0.32],
+    [0.35, 0.25], [0.42, 0.36], [0.45, 0.60], [0.49, 0.65], [0.53, 0.60]]);
+  const fireRoom = { sideUv: stoneStrip, topSurface: 2, topColor, sideColor };
+  addCuboid(vertex, { ...fireRoom, width: width * 0.37, depth: depth * 0.37, bottomY: y(0.515), topY: y(0.74),
+    sideColor: [0.68, 0.47, 0.27], topColor: [0.78, 0.63, 0.37], sideSurface: 2 });
+  addCuboid(vertex, { ...fireRoom, width: width * 0.38, depth: depth * 0.38, bottomY: y(0.557), topY: y(0.704),
+    sideColor: [0.83, 0.65, 0.38], topColor: [0.83, 0.65, 0.38], sideSurface: 2 });
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    addCuboid(vertex, { ...fireRoom, x: sx * width * 0.23, z: sz * depth * 0.23,
+      width: width * 0.12, depth: depth * 0.12, bottomY: y(0.516), topY: y(0.761) });
+  }
+  profile([[0.71, 0.66], [0.755, 0.82], [0.771, 1], [0.816, 0.91], [0.851, 0.61], [0.921, 0.27], [0.938, 0.15]], true);
+  profile([[0.927, 0.19], [0.957, 0.18], [0.981, 0.11], [1, 0]], true);
   return new Float32Array(out);
 }
 
@@ -505,11 +647,359 @@ export function buildWoodenTrainingDummy(placement) {
   return new Float32Array(out);
 }
 
+function addTreeWood(vertex, path, bark, segments, phase = 0) {
+  const cross = ([a, b, c], [x, y, z]) => [b * z - c * y, c * x - a * z, a * y - b * x];
+  const unit = (v) => v.map((component) => component / Math.hypot(...v));
+  const [start, end] = [path[0], path.at(-1)];
+  const reference = Math.abs(end[1] - start[1]) > Math.hypot(end[0] - start[0], end[2] - start[2])
+    ? [1, 0, 0] : [0, 1, 0];
+  const rings = path.map(([x, y, z, radius], band) => {
+    const previous = path[Math.max(0, band - 1)], next = path[Math.min(path.length - 1, band + 1)];
+    const axis = unit(next.slice(0, 3).map((component, i) => component - previous[i]));
+    const across = unit(cross(axis, reference)), up = cross(axis, across);
+    return Array.from({ length: segments }, (_, index) => {
+      const angle = index * Math.PI * 2 / segments;
+      const r = radius * (1 + 0.12 * Math.cos(angle * 3 + phase));
+      const offset = across.map((component, i) => r * (Math.cos(angle) * component + Math.sin(angle) * up[i]));
+      return { point: [x + offset[0], z + offset[2]], y: y + offset[1] };
+    });
+  });
+  for (let band = 0; band < rings.length - 1; band++) {
+    const lower = rings[band], upper = rings[band + 1];
+    for (let index = 0; index < segments; index++) {
+      const next = (index + 1) % segments;
+      const light = 0.83 + 0.21 * Math.cos((index + 0.5) * Math.PI * 2 / segments + 2.3);
+      addVerticalFace(vertex, lower[index], lower[next], upper[next], upper[index], shade(bark, light), 1, light,
+        [index / segments, band / (rings.length - 1), (index + 1) / segments, (band + 1) / (rings.length - 1)]);
+    }
+  }
+}
+
+// 每片枝叶沿叶轴裁窄，保留折面与枝尖弧度，减少图集边缘的透明像素。
+const FOLIAGE_PROFILE = [[0, 0.12], [0.24, 0.70], [0.53, 1], [0.80, 0.78], [1, 0.17]];
+const BRANCH_SPRAYS = [
+  [0.10, -0.83, 0.91], [0.23, 0.99, 0.96], [0.43, -1.04, 0.97],
+  [0.61, 0.67, 1], [0.76, -0.57, 0.89], [0.92, 0.15, 0.86],
+  // 向内的枝叶衔接邻枝。避免所有面片都沿主枝指向冠缘，造成大块透空。
+  [0.30, 1.76, 1.04], [0.48, -1.63, 0.95], [0.66, 2.50, 0.84]
+];
+
+/** 在主枝局部坐标中生成一片弯折的枝叶，UV 限定在对应的图集单元内。 */
+function addFoliageSpray(vertex, placement, anchor, angle, length, spread, tilt, color, index, animated) {
+  const { width, depth, height, baseY } = placement;
+  const [x, y, z] = anchor;
+  const sin = Math.sin(angle), cos = Math.cos(angle);
+  const atlasU = (index % 2) * 0.5, atlasV = 1 - ((index >> 1) % 2) * 0.5;
+  const roll = Math.sin(index * 1.75) * (animated ? 0.058 : 0.076);
+  // 枝片之间按冠层高度取光，避免相邻面片各自形成一块独立的明暗。
+  const light = 0.76 + 0.19 * y + 0.035 * Math.sin(angle - 0.6);
+  const rows = FOLIAGE_PROFILE.map(([along, halfSpan]) => [-halfSpan, 0, halfSpan].map((side) => {
+    const reach = length * along;
+    const cross = spread * (side + Math.sin(index * 1.6) * 0.17 * along);
+    const level = y + along * tilt + 0.040 * Math.sin(Math.PI * along)
+      + roll * side * along - 0.052 * Math.abs(side) * Math.sin(Math.PI * along);
+    return {
+      point: [(x + reach * cos - cross * sin) * width, (z + reach * sin + cross * cos) * depth],
+      y: baseY + level * height,
+      uv: [atlasU + 0.025 + along * 0.45, atlasV - 0.25 - side * 0.218],
+      surface: animated ? 3 + along ** 1.65 : 6,
+      light: light + 0.11 * along - 0.045 * Math.abs(side)
+    };
+  }));
+  const emit = (...corners) => {
+    for (const point of corners) {
+      vertex(point.point, point.y, shade(color, point.light), point.uv, point.surface, point.light);
+    }
+  };
+  for (let i = 1; i < rows.length; i++) {
+    const a = rows[i - 1], b = rows[i];
+    for (let j = 0; j < 2; j++) {
+      emit(a[j], b[j], b[j + 1]);
+      emit(a[j], b[j + 1], a[j + 1]);
+    }
+  }
+}
+
+/** 从分叉处到枝尖交错布置枝叶，分别覆盖冠缘和相邻枝条间的空隙。 */
+function addBranchFoliage(vertex, placement, elbow, tip, length, spread, color, index, animated) {
+  const direction = Math.atan2(tip[2] - elbow[2], tip[0] - elbow[0]);
+  for (const [i, [along, turn, scale]] of BRANCH_SPRAYS.entries()) {
+    const anchor = elbow.map((value, axis) => value + (tip[axis] - value) * along);
+    const seed = index * 13 + i;
+    const angle = direction + turn * (index % 2 === 0 ? 1 : -1) + 0.13 * Math.sin(seed);
+    const tilt = (animated ? 0.022 : 0.011) + 0.045 * Math.sin(seed * 1.85);
+    addFoliageSpray(vertex, placement, anchor, angle, length * scale,
+      spread * (0.88 + 0.15 * Math.sin(seed * 2.6)), tilt, color, seed, animated);
+  }
+}
+
+function treeWoodWriter(vertex, { width, depth, height, baseY, appearance }) {
+  const bark = colorToRgb(appearance.sideColor);
+  const scale = Math.min(width, depth);
+  return (path, segments, phase) => addTreeWood(vertex, path.map(([x, y, z, r]) =>
+    [x * width, baseY + y * height, z * depth, r * scale]), bark, segments, phase);
+}
+
+/** 以固定的弯干和主枝承托交叠的松枝，风权重从每枝的挂点向枝尖增加。 */
+export function buildMountainPine(placement) {
+  const { appearance, width, depth, height } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const needles = colorToRgb(appearance.topColor);
+  const wood = treeWoodWriter(vertex, placement);
+  const trunk = [
+    [0.035, -0.008, 0.085, 0.090], [0.002, 0.12, 0.080, 0.063], [-0.072, 0.27, 0.044, 0.053],
+    [-0.095, 0.40, 0.012, 0.046], [-0.055, 0.54, -0.035, 0.034],
+    [0.027, 0.66, -0.065, 0.025], [0.110, 0.75, -0.095, 0.015], [0.132, 0.83, -0.10, 0.003]
+  ];
+  wood(trunk, 11, 0.4);
+  for (const [x, z] of [[-0.20, 0.15], [0.20, 0.25], [0.11, -0.14], [0.24, 0.02], [-0.11, -0.04]]) {
+    wood([[0.035, 0.035, 0.085, 0.036], [x * 0.60, 0.014, z * 0.63, 0.022], [x, 0.001, z, 0.004]], 6, x * 8);
+  }
+
+  const limbs = [
+    [2, [-0.19, 0.43, 0.11], [-0.40, 0.49, 0.15], 0.29, 0.15],
+    [3, [0.10, 0.47, 0.12], [0.37, 0.55, 0.20], 0.29, 0.16],
+    [3, [-0.12, 0.53, -0.10], [-0.33, 0.60, -0.25], 0.27, 0.15],
+    [4, [0.08, 0.61, -0.08], [0.32, 0.68, -0.19], 0.28, 0.16],
+    [4, [-0.11, 0.65, 0.04], [-0.31, 0.71, 0.12], 0.29, 0.15],
+    [5, [0.03, 0.71, 0.08], [0.16, 0.76, 0.19], 0.25, 0.16],
+    [5, [-0.07, 0.75, -0.06], [-0.19, 0.81, -0.15], 0.26, 0.15],
+    [6, [0.12, 0.79, -0.08], [0.23, 0.83, -0.12], 0.21, 0.14],
+    [3, [-0.09, 0.55, 0.048], [0.031, 0.618, 0.13], 0.216, 0.127]
+  ];
+  for (const [i, [fork, elbow, end, length, spread]] of limbs.entries()) {
+    const diameter = i < 5 ? 0.04 - i * 0.003 : 0.013;
+    wood([[...trunk[fork].slice(0, 3), diameter], [...elbow, diameter * 0.65], [...end, 0.003]], 7, i * 0.8);
+    addBranchFoliage(vertex, placement, elbow, end, length, spread, needles, i, true);
+  }
+  return new Float32Array(out);
+}
+
+function addFallingPetals(vertex, { width, depth, height, baseY }) {
+  const edge = [0.93, 0.73, 0.74], fold = [0.78, 0.51, 0.55];
+  const outline = [[0.47, 0], [0.05, 0.46], [0.24, 0.95], [0.52, 0.85], [0.78, 1], [1, 0.51]];
+  const origins = [
+    [-0.30, 0.69, 0.02], [-0.19, 0.60, 0.27], [-0.12, 0.81, -0.20],
+    [0.03, 0.68, 0.34], [0.21, 0.66, 0.16], [0.29, 0.76, -0.17], [0.38, 0.62, 0.01]
+  ];
+  for (const [index, [x, y, z]] of origins.entries()) {
+    const point = [x * width, z * depth];
+    const seed = ((index * 29 + 11) % 97) / 97;
+    const fall = 9 + Math.max(0, height * y - 0.045);
+    // 同一枚花瓣共用落点与种子，UV 记录旋转前的局部轮廓。
+    for (const [side, tip] of outline.entries()) {
+      const color = side < 3 ? edge : fold;
+      for (const uv of [[0.49, 0.49], tip, outline[(side + 1) % outline.length]]) {
+        vertex(point, baseY + y * height, color, uv, fall, seed);
+      }
+    }
+  }
+}
+
+/** 生成樱花树的枝干与交叠的带叶花枝，并输出少量由场景时间驱动的花瓣。 */
+export function buildCherryBlossomTree(placement) {
+  const { appearance, width, depth, height } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const wood = treeWoodWriter(vertex, placement);
+  const blossom = colorToRgb(appearance.topColor);
+  const trunk = [[0.01, -0.01, 0.055, 0.068], [-0.045, 0.16, 0.035, 0.050],
+    [-0.082, 0.35, 0.012, 0.046], [-0.027, 0.52, -0.035, 0.031],
+    [0.036, 0.67, -0.10, 0.020], [0.083, 0.83, -0.13, 0.003]];
+  wood(trunk, 10, 0.9);
+  for (const [x, z] of [[-0.12, 0.13], [0.12, 0.12], [0.11, -0.055], [-0.07, -0.060]]) {
+    wood([[0.01, 0.04, 0.055, 0.030], [x * 0.7, 0.014, z * 0.76, 0.015], [x, 0.001, z, 0.003]], 6, z * 11);
+  }
+  const limbs = [
+    [2, [-0.155, 0.55, 0.07], [-0.318, 0.62, 0.14], 0.224, 0.136],
+    [2, [0.12, 0.55, 0.07], [0.315, 0.65, 0.16], 0.221, 0.144],
+    [3, [-0.17, 0.65, -0.07], [-0.32, 0.74, -0.19], 0.212, 0.148],
+    [3, [0.14, 0.67, -0.08], [0.29, 0.76, -0.22], 0.218, 0.144],
+    [3, [0.01, 0.67, 0.09], [-0.08, 0.73, 0.25], 0.176, 0.139],
+    [4, [0.13, 0.76, 0.02], [0.20, 0.84, 0.14], 0.195, 0.137],
+    [4, [-0.10, 0.77, -0.09], [-0.23, 0.86, -0.06], 0.188, 0.135],
+    [4, [0.05, 0.78, -0.125], [0.085, 0.87, -0.225], 0.179, 0.143],
+    [5, [0.075, 0.86, -0.025], [0.04, 0.90, 0.04], 0.166, 0.117],
+    [3, [-0.025, 0.614, 0.072], [0.107, 0.69, 0.164], 0.16, 0.122]
+  ];
+  for (const [i, [fork, elbow, tip, length, spread]] of limbs.entries()) {
+    const diameter = i < 5 ? 0.029 : 0.013;
+    wood([[...trunk[fork].slice(0, 3), diameter], [...elbow, diameter * 0.64], [...tip, 0.003]], 7, i);
+    addBranchFoliage(vertex, placement, elbow, tip, length, spread, blossom, i, false);
+  }
+  addFallingPetals(vertex, placement);
+  return new Float32Array(out);
+}
+
+function addWillowFrond(vertex, placement, [x, y, z], angle, length, spread, index, color) {
+  const { width, depth, height, baseY } = placement;
+  const cross = angle + (index % 2 ? 1.01 : 1.73);
+  const column = index % 4;
+  const rows = [0, 0.14, 0.33, 0.54, 0.75, 0.90, 1];
+  const broad = [0.27, 0.68, 1, 0.97, 0.72, 0.46, 0.15];
+  const points = rows.map((t, i) => {
+    const reach = (0.115 + 0.11 * length) * Math.sin(t * 1.72);
+    const sx = x + Math.cos(angle) * reach, sz = z + Math.sin(angle) * reach;
+    const level = baseY + height * (y - length * (0.08 * t + 0.92 * t ** 1.62));
+    const bends = 7 + t * t;
+    return [-1, 1].map((side) => ({
+      p: [(sx + Math.cos(cross) * spread * broad[i] * side) * width,
+        (sz + Math.sin(cross) * spread * broad[i] * side) * depth],
+      y: level + side * (1 - t) * 0.035,
+      uv: [column * 0.25 + (side < 0 ? 0.012 : 0.238), 0.482 - t * 0.466],
+      bends
+    }));
+  });
+  const light = 0.84 + 0.14 * (0.5 - Math.sin(angle));
+  const rgb = shade(color, light);
+  const face = (...faceVertices) => {
+    for (const { p, y, uv, bends } of faceVertices) vertex(p, y, rgb, uv, bends, light);
+  };
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = points[i - 1], [c, d] = points[i];
+    face(a, c, d);
+    face(a, d, b);
+  }
+}
+
+/** 生成垂柳。细柳条从实际枝干挂点弧垂，叶帘从挂点到末端逐渐增加摇摆。 */
+export function buildWeepingWillow(placement) {
+  const { appearance, width, depth, height } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const wood = treeWoodWriter(vertex, placement);
+  const leaves = colorToRgb(appearance.topColor);
+  const trunk = [[-0.065, -0.009, 0.055, 0.083], [-0.095, 0.14, 0.055, 0.055],
+    [-0.098, 0.32, 0.014, 0.041], [-0.034, 0.48, -0.051, 0.035],
+    [0.055, 0.64, -0.086, 0.026], [0.096, 0.79, -0.068, 0.014], [0.10, 0.88, -0.060, 0.003]];
+  wood(trunk, 10, 0.56);
+  for (const [x, z] of [[-0.23, 0.11], [0.085, 0.17], [0.071, -0.075], [-0.21, -0.055]]) {
+    wood([[-0.065, 0.045, 0.055, 0.035], [x * 0.76, 0.014, z * 0.78, 0.020], [x, 0.001, z, 0.003]], 6, x * 11);
+  }
+  const limbs = [
+    [3, [-0.19, 0.64, 0.08], [-0.32, 0.79, 0.12], 2.79, 0.64],
+    [3, [-0.10, 0.67, 0.23], [-0.17, 0.76, 0.33], 2.02, 0.65],
+    [3, [0.19, 0.65, 0.15], [0.33, 0.78, 0.24], 0.60, 0.56],
+    [4, [0.24, 0.70, -0.13], [0.37, 0.82, -0.10], -0.30, 0.65],
+    [4, [0.14, 0.76, -0.21], [0.26, 0.85, -0.30], -0.83, 0.64],
+    [4, [-0.10, 0.72, -0.19], [-0.21, 0.82, -0.32], -2.22, 0.59],
+    [5, [0.02, 0.85, 0.03], [-0.10, 0.895, 0.095], 2.52, 0.33],
+    [5, [0.15, 0.85, -0.012], [0.20, 0.875, 0.07], 0.80, 0.43]
+  ];
+  for (const [i, [fork, elbow, tip, angle, length]] of limbs.entries()) {
+    const radius = i < 6 ? 0.029 : 0.014;
+    wood([[...trunk[fork].slice(0, 3), radius], [...elbow, radius * 0.58], [...tip, 0.003]], 7, i + 0.3);
+    // 细条从枝段上分散起落，较短的内条连接树冠，较长的外条形成叶帘。
+    const count = i < 6 ? 8 : 6;
+    for (let j = 0; j < count; j++) {
+      const along = 0.22 + 0.78 * (j / (count - 1));
+      const anchor = elbow.map((value, axis) => value + (tip[axis] - value) * along);
+      const exitAngle = angle + (j % 2 ? -1 : 1) * (0.18 + (j % 4) * 0.27);
+      const reach = length * (0.60 + along * 0.24 + ((j * 5 + i) % 7) * 0.035);
+      addWillowFrond(vertex, placement, anchor, exitAngle, reach, 0.038 + (j % 3) * 0.006, i * 7 + j, leaves);
+    }
+  }
+  return new Float32Array(out);
+}
+
+/** 不对称的山道巨石。贴地的下缘随地形延伸，上方断面保持各自的坡度和轮廓。 */
+export function buildMountainBoulder(placement) {
+  const { appearance, width, depth, height, baseY } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const topColor = colorToRgb(appearance.topColor), sideColor = colorToRgb(appearance.sideColor);
+  const point = ([x, y, z]) => ({ point: [x * width, z * depth], y: baseY + height * y });
+  const bottom = MOUNTAIN_BOULDER_SUPPORT_POINTS.map(([x, z], index) => {
+    const foot = point([x, -0.013, z]);
+    foot.y += Math.min(0, placement.terrainOffsets?.[index] ?? 0);
+    return foot;
+  });
+  const belt = [
+    [-0.46, 0.32, -0.29], [-0.29, 0.43, -0.46], [0.03, 0.36, -0.50], [0.30, 0.31, -0.40],
+    [0.49, 0.24, -0.18], [0.48, 0.30, 0.16], [0.28, 0.46, 0.40], [-0.03, 0.29, 0.49],
+    [-0.35, 0.45, 0.41], [-0.50, 0.35, 0.09]
+  ].map(point);
+  const shoulder = [
+    [-0.39, 0.70, -0.22], [-0.27, 0.88, -0.37], [-0.05, 0.85, -0.40], [0.21, 0.73, -0.32],
+    [0.39, 0.59, -0.14], [0.36, 0.71, 0.14], [0.18, 0.58, 0.31], [-0.04, 0.68, 0.31],
+    [-0.34, 0.77, 0.26], [-0.43, 0.59, 0.06]
+  ].map(point);
+  const tone = placement.rockTone ?? 1;
+  const sideLight = [1.00, 0.93, 0.82, 0.74, 0.87, 1.04, 0.90, 0.73, 0.97, 1.04];
+  for (let i = 0; i < belt.length; i++) {
+    const next = (i + 1) % belt.length;
+    const u0 = i / belt.length, u1 = (i + 1) / belt.length;
+    const light = sideLight[i] * tone;
+    addVerticalFace(vertex, bottom[i], bottom[next], belt[next], belt[i], shade(sideColor, light * 0.85),
+      1, light * 0.85, [u0, 0, u1, 0.48]);
+    const uv = [[u0, 0.48], [u1, 0.48], [u1, 1], [u0, 1]];
+    triangle(vertex, belt[i], belt[next], shoulder[next], shade(sideColor, light),
+      uv[0], uv[1], uv[2], 1, light);
+    const breakLight = light * (i === 5 || i === 8 ? 1.09 : 0.95);
+    triangle(vertex, belt[i], shoulder[next], shoulder[i], shade(sideColor, breakLight),
+      uv[0], uv[2], uv[3], 1, breakLight);
+  }
+
+  const ridgeA = point([-0.21, 1, -0.18]);
+  const ridgeB = point([0.105, 0.89, 0.055]);
+  const ridgeC = point([-0.11, 0.86, 0.19]);
+  const facets = [
+    [ridgeA, 0, 1, 1.08], [ridgeA, 1, 2, 1.13], [ridgeA, 2, 3, 1.12],
+    [ridgeA, 3, ridgeB, 1.12], [ridgeB, 3, 4, 0.98], [ridgeB, 4, 5, 0.93],
+    [ridgeB, 5, 6, 0.98], [ridgeB, 6, 7, 0.87], [ridgeB, 7, ridgeC, 0.89],
+    [ridgeA, ridgeB, ridgeC, 1.23], [ridgeC, 7, 8, 1.08], [ridgeC, 8, 9, 1.02],
+    [ridgeC, 9, 0, 1.00], [ridgeC, 0, ridgeA, 1.13]
+  ];
+  const uv = ({ point: [x, z] }) => [0.5 + x / width, 0.5 - z / depth];
+  for (const [a, b, c, light] of facets) {
+    const vertices = [a, b, c].map((entry) => shoulder[entry] ?? entry);
+    triangle(vertex, ...vertices, shade(topColor, light * tone), ...vertices.map(uv), 5, light * tone);
+  }
+  return new Float32Array(out);
+}
+
+const ROCK_CLUSTER_LAYOUT = [
+  [-0.19, -0.13, 0.54, 0.67, 1.00, -22, 1.00],
+  [0.24, 0.07, 0.48, 0.63, 0.72, 23, 0.93],
+  [-0.015, 0.285, 0.40, 0.30, 0.39, -29, 1.04],
+  [-0.379, 0.23, 0.23, 0.34, 0.34, 49, 0.88],
+  [0.39, -0.22, 0.22, 0.29, 0.28, -37, 0.98]
+];
+
+/** 拆出岩簇各块岩石的世界位置。调用方须先按模型宽深比适配图块尺寸。 */
+export function rockClusterParts(placement) {
+  const { x, z, width, depth, height, baseY, rotation = 0 } = placement;
+  const angle = rotation * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return ROCK_CLUSTER_LAYOUT.map(([px, pz, w, d, h, yaw, rockTone], index) => {
+    const dx = px * width, dz = pz * depth;
+    const [groundOffset = 0, ...terrainOffsets] = placement.terrainOffsets?.[index] ?? [];
+    return {
+      ...placement, x: x + dx * cos - dz * sin, z: z + dx * sin + dz * cos,
+      width: width * w, depth: depth * d, height: height * h, baseY: baseY + groundOffset,
+      rotation: rotation + yaw, terrainOffsets, rockTone
+    };
+  });
+}
+
+/** 组合五块岩体，按整组图块统一旋转，同时保留每块石头自己的接地高度。 */
+export function buildWeatheredRockCluster(placement) {
+  const meshes = rockClusterParts(placement).map((rock) => buildMountainBoulder(rock));
+  const vertices = new Float32Array(meshes.reduce((length, mesh) => length + mesh.length, 0));
+  let offset = 0;
+  for (const mesh of meshes) {
+    vertices.set(mesh, offset);
+    offset += mesh.length;
+  }
+  return vertices;
+}
+
 /** 按固有宽深比例计算模型尺寸；footprintScale 可独立放大模型并超出 Tile 选区。 */
 export function fitPlacementToModel(placement) {
   const { width, depth, appearance } = placement;
   if (!appearance || !(width > 0 && depth > 0)) return placement;
-  const fallbackAspect = appearance?.shape === "stone-coffin" ? 2.4 : 1;
+  const fallbackAspect = { "stone-coffin": 2.4, "mountain-boulder": 1.78, "weathered-rock-cluster": 1.72 }[appearance.shape] ?? 1;
   const aspect = Number(appearance?.modelAspectRatio) || fallbackAspect;
   const scaleDefaults = {
     "stone-coffin": 1.8,
@@ -517,8 +1007,16 @@ export function fitPlacementToModel(placement) {
     "wooden-square-table": 0.92,
     "wooden-stool": 0.92,
     "bamboo-planter": 0.9,
+    "grass-planter": 0.9,
+    "flower-planter": 0.9,
+    "stone-lantern": 0.74,
     "stone-well": 0.92,
-    "wooden-training-dummy": 0.9
+    "wooden-training-dummy": 0.9,
+    "mountain-pine": 1.10,
+    "mountain-boulder": 0.88,
+    "cherry-blossom-tree": 1.02,
+    "weeping-willow": 1.06,
+    "weathered-rock-cluster": 1.04
   };
   const scale = Number(appearance?.footprintScale) || scaleDefaults[appearance?.shape] || 1;
   if (!(Number.isFinite(aspect) && aspect > 0 && Number.isFinite(scale) && scale > 0)) return placement;
@@ -658,8 +1156,16 @@ export function buildPropGeometry(placement) {
     case "wooden-square-table": return buildWoodenSquareTable(fitted);
     case "wooden-stool": return buildWoodenStool(fitted);
     case "bamboo-planter": return buildBambooPlanter(fitted);
+    case "grass-planter":
+    case "flower-planter": return buildLeafPlanter(fitted);
+    case "stone-lantern": return buildStoneLantern(fitted);
     case "stone-well": return buildStoneWell(fitted);
     case "wooden-training-dummy": return buildWoodenTrainingDummy(fitted);
+    case "mountain-pine": return buildMountainPine(fitted);
+    case "mountain-boulder": return buildMountainBoulder(fitted);
+    case "cherry-blossom-tree": return buildCherryBlossomTree(fitted);
+    case "weeping-willow": return buildWeepingWillow(fitted);
+    case "weathered-rock-cluster": return buildWeatheredRockCluster(fitted);
     default: return buildBeveledBox(fitted);
   }
 }

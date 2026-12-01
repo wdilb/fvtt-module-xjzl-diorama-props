@@ -13,7 +13,7 @@ function installCurrentView() {
   if (view) installDioramaAdapter(view);
 }
 
-/** 模组启动：注册世界预设、兼容阶段一宏，并接入 Rutz 的立体道具面板与拾取器。 */
+/** 模组启动：注册世界预设和启停 API，并接入 Rutz 的立体道具面板与拾取器。 */
 Hooks.on("rutzTurnMarkerPause", (source, paused) => {
   if (source !== RUTZ_MODULE_ID) return;
   if (paused) installCurrentView();

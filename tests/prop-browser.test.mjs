@@ -19,15 +19,17 @@ async function withGlobalsAsync(values, callback) {
   }
 }
 
-test("阶段三前两批共八件预设使用原创顶视图和顶侧贴图，包铁木箱默认高度为 1 个空间单位", () => {
-  assert.equal(BUILTIN_PRESETS.length, 8);
+test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
+  assert.equal(BUILTIN_PRESETS.length, 18);
+  assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
+  assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
-  assert.equal(BUILTIN_PRESETS[0].name, "包铁木箱（阶段三样品）");
+  assert.equal(BUILTIN_PRESETS[0].name, "包铁木箱");
   assert.equal(BUILTIN_PRESETS[0].appearance.height, 1);
   assert.match(BUILTIN_PRESETS[0].topView, /ironbound-crate-top-view\.png$/);
   assert.match(BUILTIN_PRESETS[0].appearance.topTexture, /ironbound-crate-top\.png$/);
   assert.match(BUILTIN_PRESETS[0].appearance.sideTexture, /ironbound-crate-side\.png$/);
-  assert.equal(BUILTIN_PRESETS[1].name, "封泥酒坛（第一批）");
+  assert.equal(BUILTIN_PRESETS[1].name, "封泥酒坛");
   assert.equal(BUILTIN_PRESETS[1].appearance.shape, "sealed-jar");
   assert.equal(BUILTIN_PRESETS[1].appearance.footprintScale, 0.72);
   assert.equal(BUILTIN_PRESETS[1].appearance.height, 0.81);
@@ -35,7 +37,7 @@ test("阶段三前两批共八件预设使用原创顶视图和顶侧贴图，�
   assert.match(BUILTIN_PRESETS[1].topView, /sealed-wine-jar-top-view\.png$/);
   assert.match(BUILTIN_PRESETS[1].appearance.topTexture, /sealed-wine-jar-top\.png$/);
   assert.match(BUILTIN_PRESETS[1].appearance.sideTexture, /sealed-wine-jar-side\.png$/);
-  assert.equal(BUILTIN_PRESETS[2].name, "雕花石棺（第一批）");
+  assert.equal(BUILTIN_PRESETS[2].name, "雕花石棺");
   assert.equal(BUILTIN_PRESETS[2].appearance.shape, "stone-coffin");
   assert.equal(BUILTIN_PRESETS[2].appearance.height, 0.4);
   assert.equal(BUILTIN_PRESETS[2].appearance.modelAspectRatio, 2.4);
@@ -58,6 +60,11 @@ test("阶段三前两批共八件预设使用原创顶视图和顶侧贴图，�
   assert.deepEqual(BUILTIN_PRESETS[6].footprint, { width: 2, depth: 2 });
   assert.equal(BUILTIN_PRESETS[7].appearance.shape, "wooden-training-dummy");
   assert.equal(BUILTIN_PRESETS[7].appearance.height, 1.15);
+  assert.equal(BUILTIN_PRESETS[8].appearance.shape, "mountain-pine");
+  assert.equal(BUILTIN_PRESETS[9].appearance.shape, "mountain-boulder");
+  assert.deepEqual(BUILTIN_PRESETS[9].footprint, { width: 2, depth: 1 });
+  assert.deepEqual(BUILTIN_PRESETS.slice(10, 13).map(({ appearance }) => appearance.shape),
+    ["cherry-blossom-tree", "weeping-willow", "weathered-rock-cluster"]);
 
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   for (const [path, requiresAlpha] of [
@@ -83,7 +90,10 @@ test("阶段三前两批共八件预设使用原创顶视图和顶侧贴图，�
     ["../resource/materials/old-well-stone-top.png", false],
     ["../resource/materials/old-well-stone-side.png", false],
     ["../resource/materials/training-wood-top.png", false],
-    ["../resource/materials/training-wood-side.png", false]
+    ["../resource/materials/training-wood-side.png", false],
+    ...BUILTIN_PRESETS.slice(8).flatMap(({ topView, appearance }) =>
+      [[topView, true], [appearance.topTexture, false], [appearance.sideTexture, false]]
+        .map(([path, alpha]) => [path.replace(`modules/${MODULE_ID}/`, "../"), alpha]))
   ]) {
     const image = readFileSync(new URL(path, import.meta.url));
     assert.deepEqual(image.subarray(0, 8), signature);
@@ -303,6 +313,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
   });
   const tileA = makeTile("tile-a");
   const tileB = makeTile("tile-b");
+  tileA.name = "青石井口（第二批）";
+  tileA.flags[MODULE_ID] = { version: 1, enabled: true, shape: "stone-well" };
   const controls = {
     enabled: { checked: true },
     reapplyRutz: { checked: false },
@@ -335,6 +347,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     async close() { this.rendered = false; await this._preClose({}); }
     bringToFront() { frontCalls++; }
     async _preClose() {}
+    async _prepareContext() { return {}; }
   }
   const game = {
     user: { isGM: true },
@@ -395,6 +408,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(openPropBrowser(view), true);
     assert.equal(openPropBrowser(view), true);
     assert.equal(frontCalls, 1);
+    assert.equal((await app._prepareContext({})).previewName, "青石井口");
+    assert.equal(tileA.name, "青石井口（第二批）");
     const firstApply = app.apply();
     await firstEntered;
     assert.equal(applyingButtonDisabled(applyButton), true);
@@ -479,6 +494,48 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(previewData.x, 250);
     assert.equal(previewData.y, 350);
     assert.equal(groundPickOptions.length, 2);
+
+    assert.equal(openPropBrowser(view), true);
+    const browserContext = await app._prepareContext({});
+    assert.equal(browserContext.groups.length, 8);
+    assert.deepEqual(browserContext.variants.map(({ id }) => id), ["ironbound-crate", "sealed-wine-jar", "stone-lantern"]);
+    app.chooseGroup("furniture");
+    app.choosePreset("builtin:wooden-long-table");
+    const table = await app._prepareContext({});
+    assert.equal(table.placementFootprint, "3 × 2 格");
+    assert.equal(table.appearance.modelAspectRatio, 2);
+    assert.ok(table.hasLongTable);
+
+    app.chooseGroup("rocks");
+    controls.height.value = "0.8";
+    controls.topColor.value = "#867865";
+    app.chooseRockSize("small");
+    const small = await app._prepareContext({});
+    assert.equal(small.placementFootprint, "1 × 1 格");
+    assert.equal(small.appearance.height, 0.45);
+    assert.equal(small.appearance.topColor, "#867865");
+    app.choosePreset("builtin:weathered-rock-cluster");
+    const cluster = await app._prepareContext({});
+    assert.equal(cluster.placementFootprint, "1 × 1 格");
+    assert.equal(cluster.appearance.height, 0.44);
+    app.chooseRockSize("large");
+    app.chooseGroup("furniture");
+    assert.equal((await app._prepareContext({})).previewName, "木长桌");
+    app.chooseGroup("rocks");
+    const large = await app._prepareContext({});
+    assert.equal(large.placementFootprint, "3 × 2 格");
+    assert.equal(large.previewName, "风化岩簇");
+    assert.equal(large.appearance.height, 1.31);
+    controls.shape = { value: large.appearance.shape };
+    controls.modelAspectRatio = { value: large.appearance.modelAspectRatio };
+    controls.footprintScale = { value: large.appearance.footprintScale };
+    controls.height.value = String(large.appearance.height);
+    await app.place();
+    await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
+    await windowListeners.get("pointerup")(pointerEvent("pointerup", 40, 60));
+    assert.deepEqual([previewData.width, previewData.height], [300, 200]);
+    assert.equal(previewData.flags[MODULE_ID].shape, "weathered-rock-cluster");
+    assert.equal(previewData.flags[MODULE_ID].height, 1.31);
     cancelPropPlacement(view);
   });
 

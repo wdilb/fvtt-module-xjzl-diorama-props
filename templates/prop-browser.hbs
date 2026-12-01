@@ -1,32 +1,50 @@
 <section class="xjzl-prop-browser-layout">
   <aside class="xjzl-prop-catalog" aria-label="立体道具预设">
     <header>
-      <span class="eyebrow">XJZL · DIORAMA PROPS</span>
-      <h2>选择外观</h2>
-      <p>左侧是普通画布顶视图，右侧是顶/侧分色形状示意；贴图效果请在战术视图查看。</p>
+      <h2>道具目录</h2>
     </header>
     <div class="xjzl-prop-cards">
-      {{#each presets}}
-      <button class="xjzl-prop-card {{#if selected}}selected{{/if}}" type="button" data-action="choosePreset" data-preset-key="{{key}}" aria-pressed="{{selected}}">
-        <span class="xjzl-prop-card-image" style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
-          {{#if topView}}<img src="{{topView}}" alt="{{name}} 顶视图" loading="lazy">{{else}}<i class="xjzl-prop-mini-model" aria-hidden="true"></i>{{/if}}
-        </span>
-        <span class="xjzl-prop-card-copy"><strong>{{name}}</strong><small>{{#if isBuiltin}}内置素材{{else}}世界自定义外观{{/if}}</small></span>
-        <i class="fa-solid {{#if selected}}fa-circle-check{{else}}fa-circle{{/if}}" aria-hidden="true"></i>
+      {{#each groups}}
+      <button class="xjzl-prop-card {{#if selected}}selected{{/if}}" type="button" data-action="chooseGroup" data-group-id="{{id}}" aria-pressed="{{selected}}">
+        <span class="xjzl-prop-card-image"><img src="{{topView}}" alt="" loading="lazy"></span>
+        <span class="xjzl-prop-card-copy"><strong>{{name}}</strong></span>
+        <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
       </button>
       {{/each}}
-      {{#unless presets.length}}
-      <p class="xjzl-prop-empty">暂无自定义预设。编辑外观后可保存到当前世界。</p>
-      {{/unless}}
+      {{#if customPresets.length}}<h3 class="xjzl-prop-custom-heading">世界预设</h3>{{/if}}
+      {{#each customPresets}}
+      <button class="xjzl-prop-card {{#if selected}}selected{{/if}}" type="button" data-action="choosePreset" data-preset-key="{{key}}" aria-pressed="{{selected}}">
+        <span class="xjzl-prop-card-image" style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+          {{#if topView}}<img src="{{topView}}" alt="" loading="lazy">{{else}}<i class="xjzl-prop-mini-model" aria-hidden="true"></i>{{/if}}
+        </span>
+        <span class="xjzl-prop-card-copy"><strong>{{name}}</strong></span>
+      </button>
+      {{/each}}
     </div>
   </aside>
 
   <main class="xjzl-prop-detail">
     <div class="xjzl-prop-preview">
       <div class="xjzl-prop-preview-head">
-        <div><span class="eyebrow">预览</span><h2>{{previewName}}</h2></div>
-        {{#if hasSelection}}<span class="xjzl-prop-selection">已选 {{selectedCount}} 个图块</span>{{else}}<span class="xjzl-prop-selection muted">未选择图块</span>{{/if}}
+        <h2>{{previewName}}</h2>
+        {{#if hasSelection}}<span class="xjzl-prop-selection">已选 {{selectedCount}} 个图块</span>{{/if}}
       </div>
+      {{#if placementFootprint}}
+      <div class="xjzl-prop-preset-options">
+        {{#if variants.length}}
+        <label><span>款式</span><select name="presetVariant">
+          {{#each variants}}<option value="{{key}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
+        </select></label>
+        {{/if}}
+        {{#if rockSizes.length}}
+        <label><span>摆放尺寸</span><select name="rockSize">
+          {{#each rockSizes}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
+        </select></label>
+        {{else}}
+        <span class="xjzl-prop-footprint">单击占地 {{placementFootprint}}</span>
+        {{/if}}
+      </div>
+      {{/if}}
       <div class="xjzl-prop-preview-stage">
         <div class="xjzl-prop-preview-item">
           <span class="xjzl-prop-preview-label">2D 顶视图 · 普通画布</span>
@@ -35,7 +53,7 @@
           </div>
         </div>
         <div class="xjzl-prop-preview-item">
-          <span class="xjzl-prop-preview-label">立体形状 · 分色示意（不显示贴图）</span>
+          <span class="xjzl-prop-preview-label">立体轮廓示意</span>
           {{#if isSealedJar}}
           <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
             style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
@@ -54,16 +72,19 @@
           {{else if isWoodenSquareTable}}
           <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
             style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
-            <polygon class="xjzl-prop-model-front" points="48,72 90,94 90,132 48,110"></polygon>
-            <polygon class="xjzl-prop-model-side" points="90,94 132,72 132,110 90,132"></polygon>
+            <g {{#if hasLongTable}}transform="translate(-29 0) scale(1.32 1)"{{/if}}>
+            <polygon class="xjzl-prop-model-front" points="48,72 90,94 90,109 48,87"></polygon>
+            <polygon class="xjzl-prop-model-side" points="90,94 132,72 132,87 90,109"></polygon>
             <polygon class="xjzl-prop-model-top" points="48,72 90,50 132,72 90,94"></polygon>
             <polygon class="xjzl-prop-model-front" points="57,96 64,100 64,130 57,126"></polygon>
             <polygon class="xjzl-prop-model-side" points="116,94 123,90 123,121 116,125"></polygon>
             <polygon class="xjzl-prop-model-front" points="84,110 91,114 91,139 84,135"></polygon>
+            </g>
           </svg>
           {{else if isWoodenStool}}
           <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
             style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <g {{#if hasLongSeat}}transform="translate(-39 0) scale(1.43 1)"{{/if}}>
             <polygon class="xjzl-prop-model-front" points="53,76 90,96 90,108 53,88"></polygon>
             <polygon class="xjzl-prop-model-side" points="90,96 127,76 127,88 90,108"></polygon>
             <polygon class="xjzl-prop-model-top" points="53,65 90,45 127,65 90,85"></polygon>
@@ -71,15 +92,33 @@
             <polygon class="xjzl-prop-model-side" points="114,88 121,84 121,114 114,118"></polygon>
             <polygon class="xjzl-prop-model-front" points="84,96 91,100 91,130 84,126"></polygon>
             <polygon class="xjzl-prop-model-side" points="96,100 103,96 103,126 96,130"></polygon>
+            </g>
           </svg>
-          {{else if isBambooPlanter}}
+          {{else if isPlanter}}
           <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
             style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
             <ellipse class="xjzl-prop-model-top" cx="90" cy="65" rx="42" ry="20"></ellipse>
             <path class="xjzl-prop-model-front" d="M48 65 L53 103 Q90 132 127 103 L132 65 Q90 85 48 65Z"></path>
             <path class="xjzl-prop-model-side" d="M48 65 Q90 87 132 65 L127 75 Q90 95 53 75Z"></path>
+            {{#if isBambooPlanter}}
             <path fill="#607a35" d="M88 68 L83 22 L88 17 L93 67Z M96 70 L108 29 L113 28 L100 74Z M82 70 L66 36 L70 32 L87 69Z"></path>
             <path fill="#8fa34e" d="M87 40 Q68 22 61 30 Q73 41 87 44 M99 45 Q118 25 126 34 Q113 47 99 50 M85 55 Q66 44 59 53 Q73 62 86 60 M100 58 Q117 46 125 53 Q114 63 99 64"></path>
+            {{else}}
+            <path fill="#849258" d="M85 72Q69 31 49 43Q70 47 81 70Z M94 73Q97 41 131 42Q107 50 100 73Z M91 78Q82 45 89 27Q95 50 96 77Z M87 77Q75 57 57 59Q66 65 83 80Z"></path>
+            {{#if isFlowerPlanter}}
+            <path d="M83 73L70 43 M95 72L93 35 M99 74L114 50" fill="none" stroke="#77855b" stroke-width="3"></path>
+            <g fill="#c9919a"><circle cx="69" cy="39" r="9"></circle><circle cx="93" cy="32" r="10"></circle><circle cx="116" cy="46" r="8"></circle></g>
+            {{/if}}
+            {{/if}}
+          </svg>
+          {{else if isStoneLantern}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <path class="xjzl-prop-model-front" d="M54 108L90 92 126 108 126 120 90 136 54 120Z M81 71L99 71 103 109 90 115 77 109Z"></path>
+            <path class="xjzl-prop-model-side" d="M61 45L90 55 119 45 117 81 90 95 63 80Z"></path>
+            <path fill="#cda66d" d="M69 57L84 64 84 82 69 75Z M95 63L111 56 110 75 95 82Z"></path>
+            <path class="xjzl-prop-model-top" d="M43 53L52 46 76 22 90 16 104 22 128 46 137 53 90 71Z"></path>
+            <path class="xjzl-prop-model-front" d="M84 24L80 18 90 9 100 18 96 24 90 27Z"></path>
           </svg>
           {{else if isStoneWell}}
           <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
@@ -101,6 +140,37 @@
             <polygon class="xjzl-prop-model-front" points="58,87 82,75 82,88 58,100"></polygon>
             <polygon class="xjzl-prop-model-side" points="99,75 123,87 123,100 99,88"></polygon>
           </svg>
+          {{else if isGardenTree}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <path class="xjzl-prop-model-front" d="M78 137L83 124 80 87 56 61 59 53 84 75 91 40 98 44 92 78 119 58 126 64 92 92 94 124 105 135 91 132Z"></path>
+            {{#if isWeepingWillow}}
+            <path fill="none" stroke="var(--top-color)" stroke-width="4" stroke-linecap="round"
+              d="M61 60Q28 58 27 116M63 63Q37 68 42 128M70 70Q53 79 58 111M93 43Q61 38 64 76M96 44Q116 32 130 94M117 64Q131 76 126 118M123 65Q150 65 140 131M122 59Q160 60 155 113"></path>
+            {{else if isMountainPine}}
+            <path class="xjzl-prop-model-top" d="M34 75Q52 65 86 64Q93 52 117 53Q135 52 144 64L135 75 104 78 88 87 48 89Z"></path>
+            <path class="xjzl-prop-model-top" d="M42 52Q52 41 72 41Q80 31 101 30Q122 33 130 43L121 56 94 58 78 66 53 64Z"></path>
+            {{else}}
+            <path class="xjzl-prop-model-top" d="M25 64Q20 51 39 46Q38 34 63 33Q74 14 95 24Q112 17 126 34Q148 34 147 47Q169 49 158 68Q146 81 128 71Q111 84 95 72Q77 86 61 73Q41 85 25 64Z"></path>
+            {{/if}}
+          </svg>
+          {{else if isWeatheredRockCluster}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <polygon class="xjzl-prop-model-front" points="28,102 38,83 59,82 74,106 54,119 36,117"></polygon>
+            <polygon class="xjzl-prop-model-side" points="48,87 54,62 79,41 104,60 118,94 96,117 55,108"></polygon>
+            <polygon class="xjzl-prop-model-top" points="54,62 79,41 104,60 89,87 60,83"></polygon>
+            <polygon class="xjzl-prop-model-front" points="86,107 105,80 125,74 149,95 146,115 126,124 100,121"></polygon>
+            <polygon class="xjzl-prop-model-top" points="105,80 125,74 149,95 127,106 102,99"></polygon>
+            <polygon class="xjzl-prop-model-front" points="56,112 67,103 87,107 93,120 81,129 60,125"></polygon>
+          </svg>
+          {{else if isMountainBoulder}}
+          <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
+            style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
+            <polygon class="xjzl-prop-model-front" points="30,83 63,55 114,55 144,76 153,103 118,121 57,116 24,102"></polygon>
+            <polygon class="xjzl-prop-model-top" points="30,83 57,45 98,31 131,50 144,76 112,91 82,74 50,91"></polygon>
+            <polygon class="xjzl-prop-model-side" points="112,91 144,76 153,103 118,121"></polygon>
+          </svg>
           {{else}}
           <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
             style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
@@ -111,12 +181,11 @@
           {{/if}}
         </div>
       </div>
-      <p class="xjzl-prop-caption">应用到已有图块只更新立体外观，保留该图块的 2D 图片与摆放参数。</p>
     </div>
 
     <section class="xjzl-prop-editor">
       <div class="xjzl-prop-editor-head">
-        <div><span class="eyebrow">外观参数</span><h2>道具材质与高度</h2></div>
+        <h2>材质与高度</h2>
         <label class="xjzl-prop-toggle"><input type="checkbox" name="enabled" {{#if enabled}}checked{{/if}}><span>启用立体道具</span></label>
       </div>
       <div class="xjzl-prop-controls">
@@ -136,12 +205,11 @@
       {{#unless compatible}}<p class="xjzl-prop-warning">{{compatibilityMessage}} 请先匹配 Rutz 版本再应用外观。</p>{{/unless}}
       <output class="xjzl-prop-status" aria-live="polite">{{status}}</output>
       <div class="xjzl-prop-actions">
-        <button class="primary" type="button" data-action="apply" {{#unless canApply}}disabled{{/unless}}><i class="fa-solid fa-paintbrush"></i> 应用到已选图块</button>
-        <button type="button" data-action="place" {{#unless canPlace}}disabled{{/unless}}><i class="fa-solid fa-location-crosshairs"></i> 在战术视图摆放</button>
+        <button class="{{#if hasSelection}}primary{{/if}}" type="button" data-action="apply" title="应用到已选图块的立体外观" {{#unless canApply}}disabled{{/unless}}><i class="fa-solid fa-paintbrush"></i> 应用到已选图块</button>
+        <button class="{{#unless hasSelection}}primary{{/unless}}" type="button" data-action="place" {{#unless canPlace}}disabled{{/unless}}><i class="fa-solid fa-location-crosshairs"></i> 在战术视图摆放</button>
         <button type="button" data-action="savePreset"><i class="fa-solid fa-bookmark"></i> 保存为世界预设</button>
-        <button class="danger" type="button" data-action="deletePreset" {{#unless canDeletePreset}}disabled{{/unless}}><i class="fa-solid fa-trash"></i> 删除自定义预设</button>
+        {{#if canDeletePreset}}<button class="danger" type="button" data-action="deletePreset"><i class="fa-solid fa-trash"></i> 删除自定义预设</button>{{/if}}
       </div>
-      <p class="xjzl-prop-footnote">新建流程会打开 Foundry 原生图块配置；在其中调整位置、占地、旋转、标高和楼层后，点「创建图块」提交。关闭配置会取消创建。</p>
     </section>
   </main>
 </section>

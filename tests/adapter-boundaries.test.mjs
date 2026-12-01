@@ -102,6 +102,20 @@ test("有效 viewTiles=all 优先于旧 hideTiles=true", () => {
   withGlobals(globals, () => assert.equal(collectPlacements(renderer, view).length, 1));
 });
 
+test("风化岩簇分别采样五块岩石的中心和底缘，保留图块标高", () => {
+  const { globals, renderer, tile, view } = makePlacementContext();
+  tile.flags[MODULE_ID].shape = "weathered-rock-cluster";
+  tile.width = 200;
+  renderer.topAt = (x) => x < 2 ? 0.5 : 0;
+  withGlobals(globals, () => {
+    const [placement] = collectPlacements(renderer, view);
+    assert.equal(placement.baseY, 1);
+    assert.equal(placement.terrainOffsets.length, 5);
+    assert.deepEqual(new Set(placement.terrainOffsets.map(([center]) => center)), new Set([0.5, 0]));
+    assert.ok(placement.terrainOffsets.every((samples) => samples.length === 11 && samples.every(Number.isFinite)));
+  });
+});
+
 test("立体道具可在 Rutz 仅 3D 模式下绘制，也不依赖 2D 显示选择", () => {
   const { globals, renderer, view, tile } = makePlacementContext();
   withGlobals(globals, () => {

@@ -3,6 +3,10 @@ import {
   DEFAULT_APPEARANCE,
   IRONBOUND_CRATE_SIDE_TEXTURE,
   MANAGED_RUTZ_TILE_MODE,
+  MOUNTAIN_BOULDER_SIDE_TEXTURE,
+  MOUNTAIN_BOULDER_TOP_TEXTURE,
+  MOUNTAIN_PINE_SIDE_TEXTURE,
+  MOUNTAIN_PINE_TOP_TEXTURE,
   MODULE_ID,
   RUTZ_MODULE_ID,
   TAVERN_BENCH_TOP_TEXTURE,
@@ -11,16 +15,18 @@ import {
   checkRutzCompatibility,
   disableTile,
   enableTile,
+  isTreeShape,
   normalizeAppearance,
   readAppearance
 } from "./props-data.mjs";
+import { fitPlacementToModel } from "./prop-geometry.mjs";
 
 export const CUSTOM_PRESETS_SETTING = "customPresets";
 
-export const BUILTIN_PRESETS = Object.freeze([
+const BASE_PRESETS = Object.freeze([
   Object.freeze({
     id: "ironbound-crate",
-    name: "包铁木箱（阶段三样品）",
+    name: "包铁木箱",
     topView: "modules/xjzl-diorama-props/resource/presets/ironbound-crate-top-view.png",
     appearance: Object.freeze({
       ...DEFAULT_APPEARANCE,
@@ -34,7 +40,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "sealed-wine-jar",
-    name: "封泥酒坛（第一批）",
+    name: "封泥酒坛",
     topView: "modules/xjzl-diorama-props/resource/presets/sealed-wine-jar-top-view.png",
     topViewScale: 0.83,
     appearance: Object.freeze({
@@ -51,7 +57,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "carved-stone-coffin",
-    name: "雕花石棺（第一批）",
+    name: "雕花石棺",
     topView: "modules/xjzl-diorama-props/resource/presets/carved-stone-coffin-top-view.png",
     topViewScale: 2.16,
     footprint: Object.freeze({ width: 2, depth: 1 }),
@@ -70,7 +76,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "wooden-square-table",
-    name: "木方桌（第二批）",
+    name: "木方桌",
     topView: "modules/xjzl-diorama-props/resource/presets/wooden-square-table-top-view.png",
     footprint: Object.freeze({ width: 2, depth: 2 }),
     appearance: Object.freeze({
@@ -88,7 +94,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "wooden-stool",
-    name: "木凳（单格）",
+    name: "木方凳",
     topView: "modules/xjzl-diorama-props/resource/presets/wooden-stool-top-view.png",
     footprint: Object.freeze({ width: 1, depth: 1 }),
     appearance: Object.freeze({
@@ -106,7 +112,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "bamboo-planter",
-    name: "青瓷竹盆栽（第二批）",
+    name: "青瓷竹盆栽",
     topView: "modules/xjzl-diorama-props/resource/presets/bamboo-planter-top-view.png",
     appearance: Object.freeze({
       ...DEFAULT_APPEARANCE,
@@ -122,7 +128,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "stone-well",
-    name: "青石井口（第二批）",
+    name: "青石井口",
     topView: "modules/xjzl-diorama-props/resource/presets/stone-well-top-view.png",
     footprint: Object.freeze({ width: 2, depth: 2 }),
     appearance: Object.freeze({
@@ -139,7 +145,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   }),
   Object.freeze({
     id: "wooden-training-dummy",
-    name: "练功木人桩（第二批）",
+    name: "练功木人桩",
     topView: "modules/xjzl-diorama-props/resource/presets/wooden-training-dummy-top-view.png",
     appearance: Object.freeze({
       ...DEFAULT_APPEARANCE,
@@ -152,8 +158,138 @@ export const BUILTIN_PRESETS = Object.freeze([
       topTexture: "modules/xjzl-diorama-props/resource/materials/training-wood-top.png",
       sideTexture: "modules/xjzl-diorama-props/resource/materials/training-wood-side.png"
     })
+  }),
+  Object.freeze({
+    id: "mountain-pine",
+    name: "山松",
+    topView: "modules/xjzl-diorama-props/resource/presets/mountain-pine-top-view.png",
+    topViewScale: 1.52,
+    appearance: Object.freeze({
+      ...DEFAULT_APPEARANCE,
+      shape: "mountain-pine",
+      modelAspectRatio: 1,
+      footprintScale: 1.10,
+      height: 2.55,
+      bevel: 0.025,
+      topColor: "#687651",
+      sideColor: "#665343",
+      topTexture: MOUNTAIN_PINE_TOP_TEXTURE,
+      sideTexture: MOUNTAIN_PINE_SIDE_TEXTURE
+    })
+  }),
+  Object.freeze({
+    id: "mountain-boulder",
+    name: "山道巨石",
+    topView: "modules/xjzl-diorama-props/resource/presets/mountain-boulder-top-view-landscape.png",
+    topViewScale: 1.41,
+    footprint: Object.freeze({ width: 2, depth: 1 }),
+    appearance: Object.freeze({
+      ...DEFAULT_APPEARANCE,
+      shape: "mountain-boulder",
+      modelAspectRatio: 1.78,
+      footprintScale: 0.88,
+      height: 0.80,
+      bevel: 0.035,
+      topColor: "#92968f",
+      sideColor: "#68716f",
+      topTexture: MOUNTAIN_BOULDER_TOP_TEXTURE,
+      sideTexture: MOUNTAIN_BOULDER_SIDE_TEXTURE
+    })
+  }),
+  Object.freeze({
+    id: "cherry-blossom-tree",
+    name: "樱花树",
+    topView: "modules/xjzl-diorama-props/resource/presets/cherry-blossom-tree-top-view.png",
+    topViewScale: 1.20,
+    footprint: Object.freeze({ width: 2, depth: 2 }),
+    appearance: Object.freeze({
+      ...DEFAULT_APPEARANCE,
+      shape: "cherry-blossom-tree",
+      footprintScale: 1.02,
+      height: 2.30,
+      topColor: "#be8d91",
+      sideColor: "#665046",
+      topTexture: "modules/xjzl-diorama-props/resource/materials/cherry-blossom-tree-top.png",
+      sideTexture: "modules/xjzl-diorama-props/resource/materials/cherry-blossom-tree-side.png"
+    })
+  }),
+  Object.freeze({
+    id: "weeping-willow",
+    name: "垂柳",
+    topView: "modules/xjzl-diorama-props/resource/presets/weeping-willow-top-view.png",
+    topViewScale: 1.33,
+    footprint: Object.freeze({ width: 2, depth: 2 }),
+    appearance: Object.freeze({
+      ...DEFAULT_APPEARANCE,
+      shape: "weeping-willow",
+      footprintScale: 1.06,
+      height: 2.60,
+      topColor: "#85905e",
+      sideColor: "#696453",
+      topTexture: "modules/xjzl-diorama-props/resource/materials/weeping-willow-top.png",
+      sideTexture: "modules/xjzl-diorama-props/resource/materials/weeping-willow-side.png"
+    })
+  }),
+  Object.freeze({
+    id: "weathered-rock-cluster",
+    name: "风化岩簇",
+    topView: "modules/xjzl-diorama-props/resource/presets/weathered-rock-cluster-top-view.png",
+    topViewScale: 1.25,
+    footprint: Object.freeze({ width: 2, depth: 1 }),
+    appearance: Object.freeze({
+      ...DEFAULT_APPEARANCE,
+      shape: "weathered-rock-cluster",
+      modelAspectRatio: 1.72,
+      footprintScale: 1.04,
+      height: 0.75,
+      topColor: "#9a9786",
+      sideColor: "#766f62",
+      topTexture: "modules/xjzl-diorama-props/resource/materials/weathered-rock-cluster-top.png",
+      sideTexture: "modules/xjzl-diorama-props/resource/materials/weathered-rock-cluster-side.png"
+    })
   })
 ]);
+
+function presetVariant(baseId, id, name, appearance, footprint = { width: 1, depth: 1 }) {
+  const base = BASE_PRESETS.find((preset) => preset.id === baseId);
+  return Object.freeze({
+    id,
+    name,
+    footprint: Object.freeze(footprint),
+    topView: `modules/${MODULE_ID}/resource/presets/${id}-top-view.png`,
+    appearance: Object.freeze({ ...base.appearance, ...appearance })
+  });
+}
+
+export const BUILTIN_PRESETS = Object.freeze([
+  ...BASE_PRESETS,
+  presetVariant("wooden-square-table", "wooden-long-table", "木长桌", { modelAspectRatio: 2 }, { width: 3, depth: 2 }),
+  presetVariant("wooden-stool", "wooden-long-bench", "木长凳", { modelAspectRatio: 2.4 }, { width: 2, depth: 1 }),
+  presetVariant("bamboo-planter", "grass-planter", "青瓷兰草盆栽", { shape: "grass-planter", height: 0.71 }),
+  presetVariant("bamboo-planter", "flower-planter", "青瓷花卉盆栽", { shape: "flower-planter", height: 0.81 }),
+  presetVariant("stone-well", "stone-lantern", "青石灯笼", {
+    shape: "stone-lantern", footprintScale: 0.74, height: 1.05, topColor: "#9a9b8a", sideColor: "#71776a",
+    topTexture: `modules/${MODULE_ID}/resource/materials/stone-lantern-top.png`
+  })
+]);
+
+const BUILTIN_GROUPS = [
+  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench"] },
+  { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
+  { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
+  { id: "rocks", name: "岩石", presets: ["mountain-boulder", "weathered-rock-cluster"] },
+  { id: "decor", name: "其他摆件", presets: ["ironbound-crate", "sealed-wine-jar", "stone-lantern"] },
+  ...["stone-well", "wooden-training-dummy", "carved-stone-coffin"].map((id) => ({
+    id, name: BASE_PRESETS.find((preset) => preset.id === id).name, presets: [id]
+  }))
+];
+const ROCK_PRESET_IDS = BUILTIN_GROUPS.find((group) => group.id === "rocks").presets;
+const ROCK_SIZES = [
+  { id: "small", name: "小型 · 1 × 1 格", footprint: { width: 1, depth: 1 } },
+  { id: "medium", name: "中型 · 2 × 1 格", footprint: { width: 2, depth: 1 } },
+  { id: "large", name: "大型 · 3 × 2 格", footprint: { width: 3, depth: 2 } }
+];
+const DEFAULT_ROCK_SIZE = "medium";
 
 const PRESET_PREFIXES = Object.freeze({ builtin: "builtin:", custom: "custom:" });
 let BrowserApplication;
@@ -174,12 +310,29 @@ function allPresets() {
   ];
 }
 
-function findPreset(key) {
-  return allPresets().find((preset) => preset.key === key) ?? null;
+function findPreset(key, rockSize) {
+  const preset = allPresets().find((entry) => entry.key === key);
+  const size = ROCK_SIZES.find((entry) => entry.id === rockSize);
+  if (!preset || preset.kind !== "builtin" || !size || size.id === DEFAULT_ROCK_SIZE
+      || !ROCK_PRESET_IDS.includes(preset.id)) return preset ?? null;
+
+  const { footprint, appearance } = preset;
+  const widthAt = ({ width, depth }) => fitPlacementToModel({ width, depth, appearance }).width;
+  const height = Math.round(100 * appearance.height * widthAt(size.footprint) / widthAt(footprint)) / 100;
+  return { ...preset, footprint: size.footprint, appearance: { ...appearance, height } };
 }
 
 function currentTileDocuments() {
   return (canvas?.tiles?.controlled ?? []).map((placeable) => placeable.document ?? placeable).filter((doc) => doc?.documentName === "Tile");
+}
+
+/** 只整理前版自动命名在面板中的显示，保留图块文档和自定义名称。 */
+function previewTileName(tile) {
+  const name = tile?.name;
+  if (!name || !readAppearance(tile)) return name;
+  if (name === "木凳（单格）") return "木方凳";
+  const shortName = name.replace(/（(?:阶段三样品|第一批|第二批|阶段四首批)）$/, "");
+  return BASE_PRESETS.some((preset) => preset.name === shortName) ? shortName : name;
 }
 
 function sameTileTargets(left, right) {
@@ -440,9 +593,10 @@ function appClass() {
     static DEFAULT_OPTIONS = {
       id: "xjzl-diorama-props-browser",
       classes: ["xjzl-prop-browser"],
-      window: { title: "立体道具", icon: "fa-solid fa-cube", resizable: true },
+      window: { title: "立体道具", icon: "fa-solid fa-boxes-stacked", resizable: true },
       position: { width: 900, height: 650 },
       actions: {
+        chooseGroup: function (_event, target) { this.chooseGroup(target.dataset.groupId); },
         choosePreset: function (_event, target) { this.choosePreset(target.dataset.presetKey); },
         apply: function () { this.apply().catch((error) => notifyError("应用立体外观失败。", error)); },
         place: function () { this.place().catch((error) => notifyError("启动立体道具摆放失败。", error)); },
@@ -455,13 +609,15 @@ function appClass() {
       browser: {
         // 保留模板的网格根节点；root:true 会将它展开到 .window-content 并丢掉布局容器。
         template: "modules/xjzl-diorama-props/templates/prop-browser.hbs",
-        scrollable: [".xjzl-prop-controls"]
+        scrollable: [".xjzl-prop-cards", ".xjzl-prop-controls"]
       }
     };
 
     constructor(view) {
       super();
       this.applying = false;
+      this.groupChoices = new Map();
+      this.rockSize = DEFAULT_ROCK_SIZE;
       this.refreshTargets(view);
     }
 
@@ -481,7 +637,21 @@ function appClass() {
     async _prepareContext(options) {
       const context = await super._prepareContext(options);
       const presets = allPresets();
-      const preset = findPreset(this.selectedPresetKey);
+      const preset = findPreset(this.selectedPresetKey, this.rockSize);
+      const presetById = new Map(presets.filter((entry) => entry.isBuiltin).map((entry) => [entry.id, entry]));
+      const groups = BUILTIN_GROUPS.map((group) => {
+        const selected = Boolean(preset?.isBuiltin && group.presets.includes(preset.id));
+        const entry = selected ? preset : presetById.get(this.groupChoices.get(group.id) ?? group.presets[0]);
+        return { ...group, selected, topView: entry.topView };
+      });
+      const selectedGroup = groups.find((group) => group.selected);
+      const variants = selectedGroup?.presets.length > 1
+        ? selectedGroup.presets.map((id) => ({ ...presetById.get(id), selected: preset.id === id }))
+        : [];
+      const rockSizes = selectedGroup?.id === "rocks"
+        ? ROCK_SIZES.map((size) => ({ ...size, selected: this.rockSize === size.id }))
+        : [];
+      const footprint = preset?.isBuiltin ? defaultPlacementBounds({ col: 0, row: 0 }, preset) : null;
       const selectedTile = this.selectedTiles[0];
       const rutzModeChanged = this.selectedTiles.some((tile) => {
         const moduleFlags = tile.flags?.[MODULE_ID];
@@ -492,29 +662,54 @@ function appClass() {
       const appearance = normalizeAppearance(this.draft);
       const compatibility = checkRutzCompatibility();
       return {
-        presets: presets.map((entry) => ({ ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance) })),
+        ...context,
+        groups,
+        variants,
+        rockSizes,
+        placementFootprint: footprint ? `${footprint.width} × ${footprint.height} 格` : "",
+        customPresets: presets.filter((entry) => entry.kind === "custom").map((entry) => ({
+          ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance)
+        })),
         appearance,
         isSealedJar: appearance.shape === "sealed-jar",
         isStoneCoffin: appearance.shape === "stone-coffin",
         isWoodenSquareTable: appearance.shape === "wooden-square-table",
         isWoodenStool: appearance.shape === "wooden-stool",
+        hasLongSeat: appearance.shape === "wooden-stool" && appearance.modelAspectRatio > 1.5,
+        hasLongTable: appearance.shape === "wooden-square-table" && appearance.modelAspectRatio > 1.5,
         isBambooPlanter: appearance.shape === "bamboo-planter",
+        isPlanter: ["bamboo-planter", "grass-planter", "flower-planter"].includes(appearance.shape),
+        isFlowerPlanter: appearance.shape === "flower-planter",
         isStoneWell: appearance.shape === "stone-well",
+        isStoneLantern: appearance.shape === "stone-lantern",
         isWoodenTrainingDummy: appearance.shape === "wooden-training-dummy",
+        isGardenTree: isTreeShape(appearance.shape),
+        isMountainPine: appearance.shape === "mountain-pine",
+        isWeepingWillow: appearance.shape === "weeping-willow",
+        isMountainBoulder: appearance.shape === "mountain-boulder",
+        isWeatheredRockCluster: appearance.shape === "weathered-rock-cluster",
         previewShapeLabel: ({
           "sealed-jar": "陶坛三维形状示意",
           "stone-coffin": "石棺三维形状示意",
-          "wooden-square-table": "木方桌三维形状示意",
-          "wooden-stool": "木凳三维形状示意",
+          "wooden-square-table": appearance.modelAspectRatio > 1.5 ? "木长桌三维形状示意" : "木方桌三维形状示意",
+          "wooden-stool": appearance.modelAspectRatio > 1.5 ? "木长凳三维形状示意" : "木方凳三维形状示意",
           "bamboo-planter": "竹盆栽三维形状示意",
+          "grass-planter": "兰草盆栽三维形状示意",
+          "flower-planter": "花卉盆栽三维形状示意",
           "stone-well": "石井口三维形状示意",
-          "wooden-training-dummy": "木人桩三维形状示意"
+          "stone-lantern": "石灯笼三维形状示意",
+          "wooden-training-dummy": "木人桩三维形状示意",
+          "mountain-pine": "山松三维形状示意",
+          "mountain-boulder": "山道巨石三维形状示意",
+          "cherry-blossom-tree": "樱花树三维形状示意",
+          "weeping-willow": "垂柳三维形状示意",
+          "weathered-rock-cluster": "风化岩簇三维形状示意"
         })[appearance.shape] ?? "箱体三维形状示意",
         enabled: this.enabled,
         rutzModeChanged,
         reapplyRutz: this.reapplyRutz,
         previewTopView,
-        previewName: preset?.name || selectedTile?.name || "当前图块外观",
+        previewName: preset?.name || previewTileName(selectedTile) || "当前图块外观",
         hasSelection: this.selectedTiles.length > 0,
         selectedCount: this.selectedTiles.length,
         canPlace: preset?.kind === "builtin" && Boolean(preset.topView) && compatibility.compatible,
@@ -533,7 +728,16 @@ function appClass() {
         this.element.removeEventListener("input", this._refreshPreview);
         this.element.removeEventListener("change", this._refreshPreview);
       }
-      this._refreshPreview = () => {
+      this._refreshPreview = (event) => {
+        if (event.target.matches('select[name="presetVariant"], select[name="rockSize"]')) {
+          // 原生下拉框先发 input 再发 change，只在款式确认后切换。
+          if (event.type === "change") {
+            if (event.target === document.activeElement) this.presetSelectToFocus = event.target.name;
+            if (event.target.name === "presetVariant") this.choosePreset(event.target.value);
+            else this.chooseRockSize(event.target.value);
+          }
+          return;
+        }
         const appearance = this.readDraft();
         const model = this.element.querySelector(".xjzl-prop-model");
         model?.style.setProperty("--top-color", appearance.topColor);
@@ -541,6 +745,10 @@ function appClass() {
       };
       this.element.addEventListener("input", this._refreshPreview);
       this.element.addEventListener("change", this._refreshPreview);
+      if (this.presetSelectToFocus) {
+        this.element.querySelector(`select[name="${this.presetSelectToFocus}"]`)?.focus({ preventScroll: true });
+        this.presetSelectToFocus = null;
+      }
     }
 
     async _preClose(options) {
@@ -571,12 +779,33 @@ function appClass() {
     }
 
     choosePreset(key) {
-      const preset = findPreset(key);
+      const preset = findPreset(key, this.rockSize);
       if (!preset) return;
+      if (preset.isBuiltin) {
+        const group = BUILTIN_GROUPS.find((entry) => entry.presets.includes(preset.id));
+        this.groupChoices.set(group.id, preset.id);
+      }
       this.selectedPresetKey = key;
       this.draft = normalizeAppearance(preset.appearance);
       this.enabled = true;
-      this.status = `已选择“${preset.name}”。`;
+      this.status = "";
+      this.render({ force: true });
+    }
+
+    chooseGroup(id) {
+      const group = BUILTIN_GROUPS.find((entry) => entry.id === id);
+      if (!group) return;
+      const key = `builtin:${this.groupChoices.get(id) ?? group.presets[0]}`;
+      if (key !== this.selectedPresetKey) this.choosePreset(key);
+    }
+
+    chooseRockSize(size) {
+      if (size === this.rockSize || !ROCK_SIZES.some((entry) => entry.id === size)) return;
+      const preset = findPreset(this.selectedPresetKey, size);
+      if (!preset?.isBuiltin || !ROCK_PRESET_IDS.includes(preset.id)) return;
+      this.draft = { ...this.readDraft(), height: preset.appearance.height };
+      this.rockSize = size;
+      this.status = "";
       this.render({ force: true });
     }
 
@@ -637,7 +866,7 @@ function appClass() {
         ui.notifications.error(checkRutzCompatibility().message);
         return;
       }
-      const preset = findPreset(this.selectedPresetKey);
+      const preset = findPreset(this.selectedPresetKey, this.rockSize);
       if (preset?.kind !== "builtin" || !preset.topView) {
         ui.notifications.warn("新建图块需要带配套 2D 顶视图的内置预设。");
         return;

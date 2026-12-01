@@ -3,10 +3,9 @@
 /.claude
 /PROJECT_MAP.md
 
-# 本地过程文档。开发计划和素材指南随仓库维护
-/docs/*
-!/docs/DEVELOPMENT_PLAN.md
-!/docs/ASSET_PROMPTS.md
+# 本地审查和素材生成预览
+/docs/review/
+/docs/*-preview.png
 
 # 编辑器和本地构建产物
 /.idea/

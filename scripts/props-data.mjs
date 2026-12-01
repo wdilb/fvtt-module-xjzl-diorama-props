@@ -1,4 +1,4 @@
-/** 本模组的 Tile 外观数据和兼容阶段一宏的公开 API。 */
+/** 本模组的 Tile 外观数据及立体道具启停 API。 */
 export const MODULE_ID = "xjzl-diorama-props";
 export const RUTZ_MODULE_ID = "rutz-diorama";
 export const SUPPORTED_RUTZ_VERSION = "2.8.1";
@@ -9,6 +9,10 @@ export const TAVERN_WOOD_SIDE_TEXTURE = `${ASSET_ROOT}/materials/tavern-wood-sid
 export const TAVERN_BENCH_TOP_TEXTURE = `${ASSET_ROOT}/materials/tavern-bench-top.png`;
 export const IRONBOUND_CRATE_SIDE_TEXTURE = `modules/${MODULE_ID}/resource/materials/ironbound-crate-side.png`;
 export const CARVED_COFFIN_TOP_TEXTURE = `modules/${MODULE_ID}/resource/materials/carved-stone-coffin-top.png`;
+export const MOUNTAIN_PINE_TOP_TEXTURE = `${ASSET_ROOT}/materials/mountain-pine-top.png`;
+export const MOUNTAIN_PINE_SIDE_TEXTURE = `${ASSET_ROOT}/materials/mountain-pine-side.png`;
+export const MOUNTAIN_BOULDER_TOP_TEXTURE = `${ASSET_ROOT}/materials/mountain-boulder-top.png`;
+export const MOUNTAIN_BOULDER_SIDE_TEXTURE = `${ASSET_ROOT}/materials/mountain-boulder-side.png`;
 
 /** 统一判断启用宏与渲染适配器使用的 Rutz 版本兼容性。 */
 export function checkRutzCompatibility(module = globalThis.game?.modules?.get?.(RUTZ_MODULE_ID)) {
@@ -48,9 +52,22 @@ const SUPPORTED_SHAPES = new Set([
   "wooden-square-table",
   "wooden-stool",
   "bamboo-planter",
+  "grass-planter",
+  "flower-planter",
+  "stone-lantern",
   "stone-well",
-  "wooden-training-dummy"
+  "wooden-training-dummy",
+  "mountain-pine",
+  "mountain-boulder",
+  "cherry-blossom-tree",
+  "weeping-willow",
+  "weathered-rock-cluster"
 ]);
+
+/** 有枝叶遮挡、可在俯视中为受控 Token 局部让位的树形道具。 */
+export function isTreeShape(shape) {
+  return shape === "mountain-pine" || shape === "cherry-blossom-tree" || shape === "weeping-willow";
+}
 
 const SHAPE_DEFAULTS = Object.freeze({
   "stone-coffin": { aspect: 2.4, scale: 1.8 },
@@ -58,8 +75,16 @@ const SHAPE_DEFAULTS = Object.freeze({
   "wooden-square-table": { aspect: 1, scale: 0.92 },
   "wooden-stool": { aspect: 1, scale: 0.92 },
   "bamboo-planter": { aspect: 1, scale: 0.9 },
+  "grass-planter": { aspect: 1, scale: 0.9 },
+  "flower-planter": { aspect: 1, scale: 0.9 },
+  "stone-lantern": { aspect: 1, scale: 0.74 },
   "stone-well": { aspect: 1, scale: 0.92 },
-  "wooden-training-dummy": { aspect: 1, scale: 0.9 }
+  "wooden-training-dummy": { aspect: 1, scale: 0.9 },
+  "mountain-pine": { aspect: 1, scale: 1.10 },
+  "mountain-boulder": { aspect: 1.78, scale: 0.88 },
+  "cherry-blossom-tree": { aspect: 1, scale: 1.02 },
+  "weeping-willow": { aspect: 1, scale: 1.06 },
+  "weathered-rock-cluster": { aspect: 1.72, scale: 1.04 }
 });
 
 /** 校验外观参数并保留自定义材质与摆放数据。 */

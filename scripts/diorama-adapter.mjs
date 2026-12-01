@@ -1,8 +1,21 @@
-import { buildPropContactShadow, buildPropGeometry, fitPlacementToModel } from "./prop-geometry.mjs";
-import { checkRutzCompatibility, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
+import {
+  buildPropContactShadow,
+  buildPropGeometry,
+  fitPlacementToModel,
+  MOUNTAIN_BOULDER_SUPPORT_POINTS,
+  rockClusterParts
+} from "./prop-geometry.mjs";
+import { checkRutzCompatibility, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
 import { openPropBrowser } from "./prop-browser.mjs";
 
 const VERTEX_STRIDE = 11 * Float32Array.BYTES_PER_ELEMENT;
+const MAX_CANOPY_OPENINGS = 32;
+const MODEL_PICK_EXTENTS = {
+  "mountain-pine": [0.69, 0.55],
+  "cherry-blossom-tree": [0.56, 0.48],
+  "weeping-willow": [0.60, 0.58],
+  "weathered-rock-cluster": [0.56, 0.52]
+};
 const rendererStates = new WeakMap();
 const startupWarnings = new Set();
 let tileApiPickState = null;
@@ -16,6 +29,8 @@ layout(location=3) in float a_surface;
 layout(location=4) in float a_shade;
 uniform mat4 u_vp;
 uniform mat4 u_lightVp;
+uniform float u_windPhase;
+uniform float u_windStrength;
 out vec4 v_color;
 out vec2 v_map;
 out vec2 v_uv;
@@ -23,13 +38,39 @@ out float v_surface;
 out float v_shade;
 out vec4 v_light;
 void main() {
-  v_color = a_color;
-  v_map = a_position.xz;
+  vec3 position = a_position;
+  float opacity = 1.0;
+  if (a_surface > 2.5 && a_surface < 4.5) {
+    float weight = clamp(a_surface - 3.0, 0.0, 1.0);
+    float phase = u_windPhase + a_position.y * 2.1 + a_position.z * 1.25;
+    position.x += sin(phase) * weight * u_windStrength * 0.45;
+    position.y += sin(phase * 1.14 + 0.6) * weight * u_windStrength;
+    position.z += cos(phase * 0.78) * weight * u_windStrength * 0.33;
+  } else if (a_surface > 6.5 && a_surface < 8.5) {
+    float weight = clamp(a_surface - 7.0, 0.0, 1.0);
+    float phase = u_windPhase * 1.34 + a_position.x * 2.1 + a_position.z * 2.9;
+    position.x += sin(phase + weight * 0.8) * weight * u_windStrength * 2.9;
+    position.z += cos(phase * 0.81) * weight * u_windStrength * 2.1;
+    position.y += sin(phase + 0.64) * weight * u_windStrength * 0.66;
+  } else if (a_surface > 8.5) {
+    float t = fract(u_windPhase * 0.19 + a_shade);
+    float twist = t * 12.0 + a_shade * 6.28;
+    float orbit = sin(t * 7.0 + a_shade * 13.0);
+    vec2 local = (a_uv - 0.5) * (0.060 + a_shade * 0.028);
+    vec3 right = vec3(cos(twist), 0.0, sin(twist));
+    vec3 up = vec3(-right.z * 0.52, 0.82, right.x * 0.52);
+    position += right * local.x + up * local.y;
+    position += vec3(t * 0.24 + orbit * 0.065, -(a_surface - 9.0) * t, t * 0.10 + cos(twist) * 0.034);
+    opacity = smoothstep(0.0, 0.13, t) * (1.0 - smoothstep(0.83, 1.0, t))
+      * min(1.0, u_windStrength * 160.0);
+  }
+  v_color = vec4(a_color.rgb, a_color.a * opacity);
+  v_map = position.xz;
   v_uv = a_uv;
   v_surface = a_surface;
   v_shade = a_shade;
-  v_light = u_lightVp * vec4(a_position, 1.0);
-  gl_Position = u_vp * vec4(a_position, 1.0);
+  v_light = u_lightVp * vec4(position, 1.0);
+  gl_Position = u_vp * vec4(position, 1.0);
 }`;
 
 const FRAGMENT_SHADER = `#version 300 es
@@ -50,6 +91,8 @@ uniform float u_topTextureOn;
 uniform float u_sideTextureOn;
 uniform float u_shadowOn;
 uniform float u_shadowPass;
+uniform int u_canopyOpeningCount;
+uniform vec3 u_canopyOpenings[${MAX_CANOPY_OPENINGS}];
 out vec4 outColor;
 
 float shadowLight() {
@@ -65,14 +108,27 @@ float shadowLight() {
 }
 
 void main() {
+  bool petal = v_surface > 8.5;
+  bool canopy = (v_surface > 2.5 && v_surface < 4.5) || (v_surface > 5.5 && !petal);
   if (u_visionOn > 0.5 && texture(u_vision, v_map / u_mapSize).r < 0.25) discard;
-  if (u_shadowPass > 0.5 && v_color.a < 0.6) discard;
+  if (u_shadowPass > 0.5 && (petal || v_color.a < 0.6)) discard;
+  if (canopy) {
+    for (int i = 0; i < u_canopyOpeningCount; i++) {
+      vec3 opening = u_canopyOpenings[i];
+      vec2 offset = v_map - opening.xy;
+      if (dot(offset, offset) < opening.z * opening.z) discard;
+    }
+  }
   vec4 color = v_color;
   if (v_surface < 0.5 && u_topTextureOn > 0.5) {
     vec4 material = texture(u_topTexture, v_uv);
     color = vec4(material.rgb, material.a * v_color.a);
   } else if (u_sideTextureOn > 0.5 && v_surface > 0.5 && v_surface < 1.5) {
     vec4 material = texture(u_sideTexture, v_uv);
+    color = vec4(material.rgb * v_shade, material.a * v_color.a);
+  } else if (u_topTextureOn > 0.5 && v_surface > 2.5 && !petal) {
+    vec4 material = texture(u_topTexture, v_uv);
+    if (canopy && material.a < 0.43) discard;
     color = vec4(material.rgb * v_shade, material.a * v_color.a);
   }
   if (color.a < 0.02) discard;
@@ -169,6 +225,10 @@ function createResources(renderer) {
       uniforms: {
         vp: gl.getUniformLocation(program, "u_vp"),
         lightVp: gl.getUniformLocation(program, "u_lightVp"),
+        windPhase: gl.getUniformLocation(program, "u_windPhase"),
+        windStrength: gl.getUniformLocation(program, "u_windStrength"),
+        canopyOpeningCount: gl.getUniformLocation(program, "u_canopyOpeningCount"),
+        canopyOpenings: gl.getUniformLocation(program, "u_canopyOpenings[0]"),
         vision: gl.getUniformLocation(program, "u_vision"),
         shadow: gl.getUniformLocation(program, "u_shadow"),
         topTexture: gl.getUniformLocation(program, "u_topTexture"),
@@ -208,6 +268,33 @@ function tileIsOnViewedLevel(tile, levelId) {
   const count = levels?.size ?? levels?.length ?? 0;
   if (!count) return true;
   return typeof levels.has === "function" ? levels.has(levelId) : Array.from(levels).includes(levelId);
+}
+
+function controlledCanopyOpenings(renderer, placements) {
+  const trees = placements.filter(({ appearance }) => isTreeShape(appearance.shape)).map(fitPlacementToModel);
+  if (!trees.length) return null;
+  const openings = [];
+  // Rutz 的记录含拖动时的显示位置。只给靠近树冠的受控角色上传开口。
+  for (const { id, x, z, w, controlled } of renderer.tokens ?? []) {
+    if (!controlled || id?.startsWith?.("tile:") || !Number.isFinite(x) || !Number.isFinite(z)) continue;
+    const radius = Math.max(0.26, (Number(w) || 1) * 0.38);
+    if (!trees.some((tree) => Math.hypot(tree.x - x, tree.z - z) < Math.max(tree.width, tree.depth) * 0.76 + radius)) continue;
+    openings.push(x, z, radius);
+    if (openings.length === MAX_CANOPY_OPENINGS * 3) break;
+  }
+  return openings.length ? new Float32Array(openings) : null;
+}
+
+function rockSupportOffsets(renderer, rock, ground) {
+  const { x, z, width, depth, rotation } = rock;
+  const angle = rotation * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return MOUNTAIN_BOULDER_SUPPORT_POINTS.map(([localX, localZ]) => {
+    const dx = localX * width * cos - localZ * depth * sin;
+    const dz = localX * width * sin + localZ * depth * cos;
+    const sampled = renderer.topAt(x + dx, z + dz);
+    return Number.isFinite(sampled) ? sampled - ground : 0;
+  });
 }
 
 function rutzSeesAll() {
@@ -351,7 +438,7 @@ export function collectPlacements(renderer, view) {
     const rotation = Number(preview?.rotation ?? tile.rotation ?? 0);
     if (!Number.isFinite(elevation) || !Number.isFinite(rotation)) continue;
     const elevationDelta = (elevation - currentFloor) / feetPerLevel * heightStep;
-    placements.push({
+    const placement = {
       id: tile.id,
       x,
       z,
@@ -364,7 +451,17 @@ export function collectPlacements(renderer, view) {
       baseY: ground + elevationDelta,
       alpha: Math.min(1, Math.max(0, alpha)),
       appearance
-    });
+    };
+    if (appearance.shape === "mountain-boulder") {
+      placement.terrainOffsets = rockSupportOffsets(renderer, fitPlacementToModel(placement), ground);
+    } else if (appearance.shape === "weathered-rock-cluster") {
+      placement.terrainOffsets = rockClusterParts(fitPlacementToModel(placement)).map((rock) => {
+        const heightAtCenter = renderer.topAt(rock.x, rock.z);
+        const rockGround = Number.isFinite(heightAtCenter) ? heightAtCenter : ground;
+        return [rockGround - ground, ...rockSupportOffsets(renderer, rock, rockGround)];
+      });
+    }
+    placements.push(placement);
   }
   return placements;
 }
@@ -428,12 +525,19 @@ export function intersectPlacementRay(origin, direction, placement) {
     direction[1],
     -direction[0] * sin + direction[2] * cos
   ];
-  const halfWidth = fitted.width / 2, halfDepth = fitted.depth / 2;
+  const [xExtent, zExtent] = MODEL_PICK_EXTENTS[placement.appearance?.shape] ?? [0.5, 0.5];
+  const halfWidth = fitted.width * xExtent;
+  const halfDepth = fitted.depth * zExtent;
   if (placement.appearance?.shape === "sealed-jar") {
     return intersectVerticalCylinder(localOrigin, localDirection, Math.min(halfWidth, halfDepth), placement.baseY, placement.baseY + placement.height);
   }
   const lower = [-halfWidth, placement.baseY, -halfDepth];
   const upper = [halfWidth, placement.baseY + placement.height, halfDepth];
+  if (placement.appearance?.shape === "weathered-rock-cluster") {
+    const parts = rockClusterParts(fitted);
+    lower[1] = Math.min(...parts.map((part) => part.baseY + Math.min(0, ...part.terrainOffsets)));
+    upper[1] = Math.max(...parts.map((part) => part.baseY + part.height));
+  }
   let near = 0, far = Infinity;
   for (let axis = 0; axis < 3; axis++) {
     const velocity = localDirection[axis], position = localOrigin[axis];
@@ -512,7 +616,8 @@ export function placementContainsPoint(placement, x, z) {
   if (placement.appearance?.shape === "sealed-jar") {
     return Math.hypot(localX, localZ) <= Math.min(fitted.width, fitted.depth) / 2;
   }
-  return Math.abs(localX) <= fitted.width / 2 && Math.abs(localZ) <= fitted.depth / 2;
+  const [xExtent, zExtent] = MODEL_PICK_EXTENTS[placement.appearance?.shape] ?? [0.5, 0.5];
+  return Math.abs(localX) <= fitted.width * xExtent && Math.abs(localZ) <= fitted.depth * zExtent;
 }
 
 function placementIdAtCell(view, x, z, originalAt) {
@@ -641,6 +746,10 @@ function installRayPicker(view, state) {
 function installToolbarButton(view) {
   if (view._xjzlPropButton?.isConnected || !view.body || typeof view._ibtn !== "function" || !game.user?.isGM) return;
   const button = view._ibtn(view.body, "shapeRect", "立体道具", () => openPropBrowser(view), "xjzl-props-toolbar-button");
+  const icon = document.createElement("i");
+  icon.className = "fa-solid fa-boxes-stacked";
+  icon.setAttribute("aria-hidden", "true");
+  button.replaceChildren(icon);
   button.setAttribute("aria-label", "立体道具预设与外观");
   button.dataset.xjzlDioramaProps = "open-browser";
   view._xjzlPropButton = button;
@@ -811,7 +920,36 @@ export function visionMode(renderer) {
 function preparePropFrame(renderer, view) {
   const vision = visionMode(renderer);
   const deferred = Boolean(view.paused || vision.waitForSource || (vision.active && !renderer.visTex));
-  return { vision, deferred, placements: deferred ? [] : collectPlacements(renderer, view), batches: null };
+  const pitch = Number(renderer.cam?.pitch);
+  const placements = deferred ? [] : collectPlacements(renderer, view);
+  const windStrength = Number.isFinite(pitch) && pitch < 80
+    ? 0.033 * Math.max(0, Math.min(1, (80 - pitch) / 46))
+    : 0;
+  return {
+    vision,
+    deferred,
+    placements,
+    canopyOpenings: pitch >= 80 ? controlledCanopyOpenings(renderer, placements) : null,
+    batches: null,
+    windPhase: (globalThis.performance?.now?.() ?? Date.now()) * 0.00094,
+    windStrength
+  };
+}
+
+function stopWindFrame(state) {
+  if (state.windTimer === null || state.windTimer === undefined) return;
+  clearTimeout(state.windTimer);
+  state.windTimer = null;
+}
+
+function scheduleWindFrame(state, sceneId) {
+  if (state.windTimer !== null && state.windTimer !== undefined) return;
+  state.windTimer = setTimeout(() => {
+    state.windTimer = null;
+    if (!state.active || state.released || state.view?.paused || canvas?.scene?.id !== sceneId
+      || Number(state.renderer.cam?.pitch) >= 80) return;
+    requestDioramaFrame(sceneId);
+  }, 50);
 }
 
 /** 同一帧的主画面与投影共用批次，并按图块变换和外观缓存不变的模型网格。 */
@@ -840,7 +978,7 @@ function propBatches(state, frame) {
       placement.baseY, placement.rotation, placement.alpha,
       placement.appearance.shape, placement.appearance.bevel, placement.appearance.footprintScale,
       placement.appearance.modelAspectRatio, placement.appearance.topColor, placement.appearance.sideColor,
-      topPath, sidePath
+      placement.terrainOffsets, topPath, sidePath
     ]);
     let cached = state.meshes.get(placement.id);
     if (!cached || cached.signature !== signature) {
@@ -877,6 +1015,12 @@ function drawPropPass(state, renderer, vp, frame, { depthOnly = false, receiveSh
     gl.useProgram(state.program);
     gl.uniformMatrix4fv(state.uniforms.vp, false, vp);
     if (receiveShadow) gl.uniformMatrix4fv(state.uniforms.lightVp, false, frame.light.vp);
+    gl.uniform1f(state.uniforms.windPhase, frame.windPhase ?? 0);
+    // 投影图使用静态树冠，枝梢摆动可沿用投影缓存。
+    gl.uniform1f(state.uniforms.windStrength, depthOnly ? 0 : frame.windStrength);
+    const openings = depthOnly ? null : frame.canopyOpenings;
+    gl.uniform1i(state.uniforms.canopyOpeningCount, openings ? openings.length / 3 : 0);
+    if (openings) gl.uniform3fv(state.uniforms.canopyOpenings, openings);
     gl.uniform2f(state.uniforms.mapSize, renderer.cols, renderer.rows);
     gl.uniform1f(state.uniforms.visionOn, vision.active ? 1 : 0);
     gl.uniform1f(state.uniforms.shadowOn, receiveShadow ? 1 : 0);
@@ -941,6 +1085,10 @@ function drawContactShadows(state, placements, receiveShadow) {
 /** 在主画面绘制接触阴影和道具，斜视时采样本帧的 Rutz 投影图。 */
 function drawPlacements(state, renderer, cam, view) {
   const frame = state.frame ?? preparePropFrame(renderer, view);
+  const animatingTree = !frame.deferred && frame.windStrength > 0
+    && frame.placements.some((placement) => isTreeShape(placement.appearance.shape));
+  if (animatingTree) scheduleWindFrame(state, canvas?.scene?.id);
+  else stopWindFrame(state);
   const receiveShadow = Boolean(frame.light?.vp && renderer.opts?.shadows && renderer.cam?.pitch < 80 && renderer.shadowTex);
   drawPropPass(state, renderer, cam?.vp, frame, { receiveShadow });
 }
@@ -949,9 +1097,9 @@ function drawPlacements(state, renderer, cam, view) {
 function syncShadowCasters(renderer, state, placements) {
   const casters = placements.filter((placement) => placement.alpha >= 0.6);
   const signature = casters.length ? JSON.stringify([canvas.scene?.id, state.materialRevision, casters.map(({
-    id, x, z, width, depth, height, baseY, rotation, alpha, appearance
+    id, x, z, width, depth, height, baseY, rotation, alpha, appearance, terrainOffsets
   }) => [id, x, z, width, depth, height, baseY, rotation, alpha, appearance.shape,
-    appearance.bevel, appearance.footprintScale, appearance.modelAspectRatio, appearance.topTexture, appearance.sideTexture])]) : "";
+    appearance.bevel, appearance.footprintScale, appearance.modelAspectRatio, appearance.topTexture, appearance.sideTexture, terrainOffsets])]) : "";
   if (signature !== state.shadowSignature) renderer.shadowVersion++;
   state.shadowSignature = signature;
 }
@@ -1018,6 +1166,7 @@ function releaseRenderer(renderer, state) {
   if (state.released) return;
   state.released = true;
   state.active = false;
+  stopWindFrame(state);
   const gl = renderer.gl;
   if (!gl?.isContextLost?.()) {
     if (state.program) gl.deleteProgram(state.program);
@@ -1068,7 +1217,9 @@ export function installDioramaAdapter(view) {
 
   const state = {
     ...resources,
+    view,
     active: true,
+    windTimer: null,
     materialRevision: 0,
     meshes: new Map(),
     shadowSignature: "",
