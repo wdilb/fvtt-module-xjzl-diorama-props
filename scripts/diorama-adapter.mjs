@@ -2,11 +2,13 @@ import {
   buildPropContactShadow,
   buildPropGeometry,
   fitPlacementToModel,
+  getHouseRoofExtents,
   MOUNTAIN_BOULDER_SUPPORT_POINTS,
   rockClusterParts
 } from "./prop-geometry.mjs";
-import { checkRutzCompatibility, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
+import { checkRutzCompatibility, isHouseShape, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
 import { openPropBrowser } from "./prop-browser.mjs";
+import { collectDioramaWorldFireDraws, restoreDioramaOverlayFire } from "./diorama-fxmaster-compat.mjs";
 
 const VERTEX_STRIDE = 11 * Float32Array.BYTES_PER_ELEMENT;
 const MAX_CANOPY_OPENINGS = 32;
@@ -510,6 +512,29 @@ function intersectVerticalCylinder(origin, direction, radius, bottom, top) {
   return far >= 0 ? near : Infinity;
 }
 
+/** 包围盒命中后再测试屋顶与墙面，陡斜视下可穿过屋坡外的空区。 */
+function intersectHouseMesh(origin, direction, mesh) {
+  const [dx, dy, dz] = direction;
+  let nearest = Infinity;
+  for (let i = 0; i < mesh.length; i += 33) {
+    const ax = mesh[i], ay = mesh[i + 1], az = mesh[i + 2];
+    const bx = mesh[i + 11] - ax, by = mesh[i + 12] - ay, bz = mesh[i + 13] - az;
+    const cx = mesh[i + 22] - ax, cy = mesh[i + 23] - ay, cz = mesh[i + 24] - az;
+    const px = dy * cz - dz * cy, py = dz * cx - dx * cz, pz = dx * cy - dy * cx;
+    const determinant = bx * px + by * py + bz * pz;
+    if (Math.abs(determinant) < 1e-9) continue;
+    const tx = origin[0] - ax, ty = origin[1] - ay, tz = origin[2] - az;
+    const u = (tx * px + ty * py + tz * pz) / determinant;
+    if (u < -1e-7 || u > 1 + 1e-7) continue;
+    const qx = ty * bz - tz * by, qy = tz * bx - tx * bz, qz = tx * by - ty * bx;
+    const v = (dx * qx + dy * qy + dz * qz) / determinant;
+    if (v < -1e-7 || u + v > 1 + 1e-7) continue;
+    const distance = (cx * qx + cy * qy + cz * qz) / determinant;
+    if (distance >= 0) nearest = Math.min(nearest, distance);
+  }
+  return nearest;
+}
+
 /** 与道具按模型比例适配后的旋转范围相交，返回相机射线进入实体的距离。 */
 export function intersectPlacementRay(origin, direction, placement) {
   const fitted = fitPlacementToModel(placement);
@@ -525,7 +550,8 @@ export function intersectPlacementRay(origin, direction, placement) {
     direction[1],
     -direction[0] * sin + direction[2] * cos
   ];
-  const [xExtent, zExtent] = MODEL_PICK_EXTENTS[placement.appearance?.shape] ?? [0.5, 0.5];
+  const shape = placement.appearance?.shape;
+  const [xExtent, zExtent] = getHouseRoofExtents(shape) ?? MODEL_PICK_EXTENTS[shape] ?? [0.5, 0.5];
   const halfWidth = fitted.width * xExtent;
   const halfDepth = fitted.depth * zExtent;
   if (placement.appearance?.shape === "sealed-jar") {
@@ -552,7 +578,8 @@ export function intersectPlacementRay(origin, direction, placement) {
     far = Math.min(far, b);
     if (near > far) return Infinity;
   }
-  return far >= 0 ? near : Infinity;
+  if (far < 0) return Infinity;
+  return isHouseShape(placement.appearance?.shape) ? intersectHouseMesh(origin, direction, buildPropGeometry(placement)) : near;
 }
 
 function currentRutzView() {
@@ -616,7 +643,8 @@ export function placementContainsPoint(placement, x, z) {
   if (placement.appearance?.shape === "sealed-jar") {
     return Math.hypot(localX, localZ) <= Math.min(fitted.width, fitted.depth) / 2;
   }
-  const [xExtent, zExtent] = MODEL_PICK_EXTENTS[placement.appearance?.shape] ?? [0.5, 0.5];
+  const shape = placement.appearance?.shape;
+  const [xExtent, zExtent] = getHouseRoofExtents(shape) ?? MODEL_PICK_EXTENTS[shape] ?? [0.5, 0.5];
   return Math.abs(localX) <= fitted.width * xExtent && Math.abs(localZ) <= fitted.depth * zExtent;
 }
 
@@ -755,26 +783,20 @@ function installToolbarButton(view) {
   view._xjzlPropButton = button;
 }
 
-function snapshotDrawState(gl) {
+function snapshotDrawState(gl, textureUnits = [6, 7, 8, 9]) {
   const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
-  gl.activeTexture(gl.TEXTURE6);
-  const texture6 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-  gl.activeTexture(gl.TEXTURE7);
-  const texture7 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-  gl.activeTexture(gl.TEXTURE8);
-  const texture8 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-  gl.activeTexture(gl.TEXTURE9);
-  const texture9 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+  const textures = textureUnits.map((unit) => {
+    gl.activeTexture(gl[`TEXTURE${unit}`]);
+    return gl.getParameter(gl.TEXTURE_BINDING_2D);
+  });
   gl.activeTexture(activeTexture);
   return {
     program: gl.getParameter(gl.CURRENT_PROGRAM),
     vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
     arrayBuffer: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
     activeTexture,
-    texture6,
-    texture7,
-    texture8,
-    texture9,
+    textureUnits,
+    textures,
     blend: gl.isEnabled(gl.BLEND),
     depthTest: gl.isEnabled(gl.DEPTH_TEST),
     cullFace: gl.isEnabled(gl.CULL_FACE),
@@ -793,14 +815,10 @@ function restoreDrawState(gl, saved) {
   gl.useProgram(saved.program);
   gl.bindVertexArray(saved.vao);
   gl.bindBuffer(gl.ARRAY_BUFFER, saved.arrayBuffer);
-  gl.activeTexture(gl.TEXTURE6);
-  gl.bindTexture(gl.TEXTURE_2D, saved.texture6);
-  gl.activeTexture(gl.TEXTURE7);
-  gl.bindTexture(gl.TEXTURE_2D, saved.texture7);
-  gl.activeTexture(gl.TEXTURE8);
-  gl.bindTexture(gl.TEXTURE_2D, saved.texture8);
-  gl.activeTexture(gl.TEXTURE9);
-  gl.bindTexture(gl.TEXTURE_2D, saved.texture9);
+  saved.textureUnits.forEach((unit, i) => {
+    gl.activeTexture(gl[`TEXTURE${unit}`]);
+    gl.bindTexture(gl.TEXTURE_2D, saved.textures[i]);
+  });
   gl.activeTexture(saved.activeTexture);
   gl.blendFuncSeparate(saved.blendSrcRgb, saved.blendDstRgb, saved.blendSrcAlpha, saved.blendDstAlpha);
   gl.blendEquationSeparate(saved.blendEquationRgb, saved.blendEquationAlpha);
@@ -1093,6 +1111,75 @@ function drawPlacements(state, renderer, cam, view) {
   drawPropPass(state, renderer, cam?.vp, frame, { receiveShadow });
 }
 
+/** 用 Rutz 的特效着色器绘制火焰，沿用当前场景深度而不写入新的深度。 */
+function drawWorldFire(renderer, cam, view, flat, deferred) {
+  const { gl, pFx, quadVao } = renderer;
+  if (!pFx?.p || !quadVao || !cam?.vp || typeof renderer._fxTexFor !== "function"
+    || typeof renderer._fxBlend !== "function" || typeof renderer.visAt !== "function") return;
+
+  let saved = null;
+  try {
+    const draws = collectDioramaWorldFireDraws(view, renderer, cam, flat, deferred);
+    if (!draws.length) return;
+    saved = snapshotDrawState(gl, [0]);
+    gl.activeTexture(gl.TEXTURE0);
+    const atlases = new Map();
+    const failedRecords = new Set();
+    let uploadFailed = false;
+    let uploadError = null;
+    for (const { source, owner } of draws) {
+      if (!atlases.has(source)) {
+        try {
+          atlases.set(source, renderer._fxTexFor(source, false));
+        } catch (error) {
+          atlases.set(source, null);
+          uploadError ??= error;
+        }
+      }
+      if (!atlases.get(source)?.tex) {
+        uploadFailed = true;
+        failedRecords.add(owner);
+      }
+    }
+    if (failedRecords.size) restoreDioramaOverlayFire(view, failedRecords);
+    if (uploadFailed) warnOnce("world-fire-texture", "个别火焰图集上传失败，该效果本帧回退至 FXMaster 覆盖层。", uploadError);
+    const fireDraws = draws.filter(({ owner }) => owner?.worldFire);
+    if (!fireDraws.length) return;
+
+    gl.useProgram(pFx.p);
+    gl.bindVertexArray(quadVao);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.CULL_FACE);
+    renderer._fxBlend(false);
+    const u = pFx.u;
+    gl.uniformMatrix4fv(u.u_vp, false, cam.vp);
+    gl.uniform1i(u.u_fx, 0);
+    let boundTexture;
+    for (const { source, owner, p0, ax, ay, uv, tint, alpha } of fireDraws) {
+      if (!owner.worldFire) continue;
+      const tex = atlases.get(source).tex;
+      if (tex !== boundTexture) {
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        boundTexture = tex;
+      }
+      gl.uniform3fv(u.u_p0, p0);
+      gl.uniform3fv(u.u_ax, ax);
+      gl.uniform3fv(u.u_ay, ay);
+      gl.uniform4fv(u.u_uv, uv);
+      gl.uniform4f(u.u_tint, tint[0], tint[1], tint[2], alpha);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      // 与 Rutz 的动画纹理共用空闲场景刷新节奏，有实际绘制时才保持动画。
+      renderer._animFrame = renderer.frameNo;
+    }
+  } catch (error) {
+    restoreDioramaOverlayFire(view);
+    warnOnce("world-fire-draw", "火焰深度绘制失败，已回退 FXMaster 覆盖层。", error);
+  } finally {
+    if (saved) restoreDrawState(gl, saved);
+  }
+}
+
 /** 在 Rutz 判定阴影缓存之前同步道具变换；视野图的更新仍由 Rutz 自身使缓存失效。 */
 function syncShadowCasters(renderer, state, placements) {
   const casters = placements.filter((placement) => placement.alpha >= 0.6);
@@ -1241,7 +1328,12 @@ export function installDioramaAdapter(view) {
         requestDioramaFrame(canvas?.scene?.id);
       }
     }
-    return state.originalDraw.call(this, list, cam, upper, env, ...rest);
+    // 斜视时读取立牌深度，俯视时在角色图标之前把火焰贴地绘制。
+    const flat = this.cam?.pitch >= 80;
+    if (upper && !flat) drawWorldFire(this, cam, view, false, state.frame?.deferred);
+    const result = state.originalDraw.call(this, list, cam, upper, env, ...rest);
+    if (!upper && flat) drawWorldFire(this, cam, view, true, state.frame?.deferred);
+    return result;
   };
   const destroyWrapper = function xjzlDioramaPropsDestroy(...args) {
     releaseRenderer(this, state);

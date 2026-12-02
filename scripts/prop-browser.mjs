@@ -1,6 +1,7 @@
 import {
   CARVED_COFFIN_TOP_TEXTURE,
   DEFAULT_APPEARANCE,
+  HOUSE_WALL_TEXTURES,
   IRONBOUND_CRATE_SIDE_TEXTURE,
   MANAGED_RUTZ_TILE_MODE,
   MOUNTAIN_BOULDER_SIDE_TEXTURE,
@@ -15,6 +16,7 @@ import {
   checkRutzCompatibility,
   disableTile,
   enableTile,
+  isHouseShape,
   isTreeShape,
   normalizeAppearance,
   readAppearance
@@ -23,6 +25,37 @@ import { fitPlacementToModel } from "./prop-geometry.mjs";
 import { placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
 
 export const CUSTOM_PRESETS_SETTING = "customPresets";
+
+const HOUSE_PRESETS = [
+  { id: "plaster-house", name: "白墙瓦房", width: 3, depth: 2, height: 1.25,
+    topColor: "#655e55", sideColor: "#c4ad88", hasFacade: true },
+  { id: "timber-house", name: "木梁长屋", width: 3, depth: 2, height: 1.25,
+    topColor: "#94683e", sideColor: "#77523c", hasFacade: true },
+  { id: "thatched-house", name: "茅顶小屋", width: 2, depth: 2, height: 0.85,
+    topColor: "#a98a53", sideColor: "#876345", hasFacade: true },
+  { id: "vermillion-manor", name: "朱门大宅", width: 3, depth: 2, height: 1.45,
+    topColor: "#37495a", sideColor: "#a87d64" },
+  { id: "jade-pavilion", name: "碧瓦楼阁", width: 2, depth: 2, height: 1.70,
+    topColor: "#366b62", sideColor: "#9c784e" }
+].map(({ id, name, width, depth, height, topColor, sideColor, hasFacade }) => {
+  const root = `modules/${MODULE_ID}/resource`;
+  const topView = `${root}/presets/${id}-top-view.png`;
+  const modelPreview = `${root}/presets/${id}-model.png`;
+  return Object.freeze({
+    id, name, topView,
+    catalogImage: hasFacade ? `${root}/materials/${id}-facade.png` : modelPreview,
+    modelPreview,
+    footprint: Object.freeze({ width, depth }),
+    // 格子选区取整，模型仍使用各款固有宽深比。
+    appearance: Object.freeze(normalizeAppearance({
+      shape: id,
+      height,
+      topColor, sideColor,
+      topTexture: topView,
+      sideTexture: HOUSE_WALL_TEXTURES[id]
+    }))
+  });
+});
 
 const BASE_PRESETS = Object.freeze([
   Object.freeze({
@@ -271,10 +304,12 @@ export const BUILTIN_PRESETS = Object.freeze([
   presetVariant("stone-well", "stone-lantern", "青石灯笼", {
     shape: "stone-lantern", footprintScale: 0.74, height: 1.05, topColor: "#9a9b8a", sideColor: "#71776a",
     topTexture: `modules/${MODULE_ID}/resource/materials/stone-lantern-top.png`
-  })
+  }),
+  ...HOUSE_PRESETS
 ]);
 
 const BUILTIN_GROUPS = [
+  { id: "buildings", name: "建筑", presets: HOUSE_PRESETS.map(({ id }) => id) },
   { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench"] },
   { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
   { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
@@ -284,6 +319,8 @@ const BUILTIN_GROUPS = [
     id, name: BASE_PRESETS.find((preset) => preset.id === id).name, presets: [id]
   }))
 ];
+const DEFAULT_PRESET = BUILTIN_PRESETS.find((preset) => BUILTIN_GROUPS[0].presets.includes(preset.id))
+  ?? BUILTIN_PRESETS[0];
 const ROCK_PRESET_IDS = BUILTIN_GROUPS.find((group) => group.id === "rocks").presets;
 const ROCK_SIZES = [
   { id: "small", name: "小型 · 1 × 1 格", footprint: { width: 1, depth: 1 } },
@@ -623,10 +660,10 @@ function appClass() {
       this.view = view;
       this.sceneId = sceneId;
       this.selectedTiles = selectedTiles;
-      this.selectedPresetKey = this.selectedTiles.length ? "" : `builtin:${BUILTIN_PRESETS[0].id}`;
+      this.selectedPresetKey = this.selectedTiles.length ? "" : `builtin:${DEFAULT_PRESET.id}`;
       this.draft = this.selectedTiles.length
         ? normalizeAppearance(readAppearance(this.selectedTiles[0]) ?? DEFAULT_APPEARANCE)
-        : normalizeAppearance(BUILTIN_PRESETS[0].appearance);
+        : normalizeAppearance(DEFAULT_PRESET.appearance);
       this.enabled = this.selectedTiles.length ? this.selectedTiles.some((tile) => readAppearance(tile)) : true;
       this.reapplyRutz = false;
       this.status = "";
@@ -640,7 +677,8 @@ function appClass() {
       const groups = BUILTIN_GROUPS.map((group) => {
         const selected = Boolean(preset?.isBuiltin && group.presets.includes(preset.id));
         const entry = selected ? preset : presetById.get(this.groupChoices.get(group.id) ?? group.presets[0]);
-        return { ...group, selected, topView: entry.topView };
+        const image = entry.catalogImage ?? entry.topView;
+        return { ...group, selected, image };
       });
       const selectedGroup = groups.find((group) => group.selected);
       const variants = selectedGroup?.presets.length > 1
@@ -658,6 +696,7 @@ function appClass() {
       });
       const previewTopView = preset?.topView || selectedTile?.texture?.src || "";
       const appearance = normalizeAppearance(this.draft);
+      const house = isHouseShape(appearance.shape) ? presetById.get(appearance.shape) : null;
       const compatibility = checkRutzCompatibility();
       return {
         ...context,
@@ -669,6 +708,8 @@ function appClass() {
           ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance)
         })),
         appearance,
+        isHouse: Boolean(house),
+        previewHouse: house?.modelPreview ?? "",
         isSealedJar: appearance.shape === "sealed-jar",
         isStoneCoffin: appearance.shape === "stone-coffin",
         isWoodenSquareTable: appearance.shape === "wooden-square-table",
@@ -706,7 +747,7 @@ function appClass() {
         enabled: this.enabled,
         rutzModeChanged,
         reapplyRutz: this.reapplyRutz,
-        previewTopView,
+        previewTopView: house ? appearance.topTexture : previewTopView,
         previewName: preset?.name || previewTileName(selectedTile) || "当前图块外观",
         hasSelection: this.selectedTiles.length > 0,
         selectedCount: this.selectedTiles.length,
@@ -768,8 +809,8 @@ function appClass() {
         footprintScale: read("footprintScale"),
         height: read("height"),
         bevel: read("bevel"),
-        topColor: read("topColor"),
-        sideColor: read("sideColor"),
+        topColor: read("topColor") ?? this.draft?.topColor,
+        sideColor: read("sideColor") ?? this.draft?.sideColor,
         topTexture: read("topTexture"),
         sideTexture: read("sideTexture")
       });

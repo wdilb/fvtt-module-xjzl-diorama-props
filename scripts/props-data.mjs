@@ -13,6 +13,16 @@ export const MOUNTAIN_PINE_TOP_TEXTURE = `${ASSET_ROOT}/materials/mountain-pine-
 export const MOUNTAIN_PINE_SIDE_TEXTURE = `${ASSET_ROOT}/materials/mountain-pine-side.png`;
 export const MOUNTAIN_BOULDER_TOP_TEXTURE = `${ASSET_ROOT}/materials/mountain-boulder-top.png`;
 export const MOUNTAIN_BOULDER_SIDE_TEXTURE = `${ASSET_ROOT}/materials/mountain-boulder-side.png`;
+export const HOUSE_WALL_TEXTURES = Object.freeze({
+  "plaster-house": `${ASSET_ROOT}/materials/plaster-house-walls.png`,
+  "timber-house": `${ASSET_ROOT}/materials/timber-house-walls.png`,
+  "thatched-house": `${ASSET_ROOT}/materials/thatched-house-walls.png`,
+  "vermillion-manor": `${ASSET_ROOT}/materials/vermillion-manor-walls.png`,
+  "jade-pavilion": `${ASSET_ROOT}/materials/jade-pavilion-walls.png`
+});
+const HOUSE_SHAPES = Object.keys(HOUSE_WALL_TEXTURES);
+const LEGACY_HOUSE_FACADES = new Map(["plaster-house", "timber-house", "thatched-house"]
+  .map((shape) => [`${ASSET_ROOT}/materials/${shape}-facade.png`, shape]));
 
 /** 统一判断启用宏与渲染适配器使用的 Rutz 版本兼容性。 */
 export function checkRutzCompatibility(module = globalThis.game?.modules?.get?.(RUTZ_MODULE_ID)) {
@@ -61,8 +71,14 @@ const SUPPORTED_SHAPES = new Set([
   "mountain-boulder",
   "cherry-blossom-tree",
   "weeping-willow",
-  "weathered-rock-cluster"
+  "weathered-rock-cluster",
+  ...HOUSE_SHAPES
 ]);
+
+/** 房屋形状用于选择对应的实体屋顶轮廓与墙面图集。 */
+export function isHouseShape(shape) {
+  return Object.hasOwn(HOUSE_WALL_TEXTURES, shape);
+}
 
 /** 有枝叶遮挡、可在俯视中为受控 Token 局部让位的树形道具。 */
 export function isTreeShape(shape) {
@@ -84,19 +100,29 @@ const SHAPE_DEFAULTS = Object.freeze({
   "mountain-boulder": { aspect: 1.78, scale: 0.88 },
   "cherry-blossom-tree": { aspect: 1, scale: 1.02 },
   "weeping-willow": { aspect: 1, scale: 1.06 },
-  "weathered-rock-cluster": { aspect: 1.72, scale: 1.04 }
+  "weathered-rock-cluster": { aspect: 1.72, scale: 1.04 },
+  "plaster-house": { aspect: 4 / 3, scale: 1 },
+  "timber-house": { aspect: 5 / 3, scale: 1 },
+  "thatched-house": { aspect: 3 / 2, scale: 1 },
+  "vermillion-manor": { aspect: 3 / 2, scale: 1 },
+  "jade-pavilion": { aspect: 1, scale: 1 }
 });
 
 /** 校验外观参数并保留自定义材质与摆放数据。 */
 export function normalizeAppearance(source = {}) {
   const height = Number(source.height);
   const bevel = Number(source.bevel);
-  const shape = SUPPORTED_SHAPES.has(source.shape) ? source.shape : DEFAULT_APPEARANCE.shape;
+  const topTexture = normalizeTexturePath(source.topTexture);
+  const sideTexture = normalizeTexturePath(source.sideTexture);
+  const legacyFacadeShape = LEGACY_HOUSE_FACADES.get(sideTexture);
+  let shape = SUPPORTED_SHAPES.has(source.shape) ? source.shape : DEFAULT_APPEARANCE.shape;
+  // 第一版房屋共用立牌形状；从内置材质识别款式，保留已放置图块和自定义材质。
+  if (source.shape === "illustrated-house") {
+    shape = legacyFacadeShape ?? HOUSE_SHAPES.find((id) => topTexture === `${ASSET_ROOT}/presets/${id}-top-view.png`) ?? "plaster-house";
+  }
   const shapeDefaults = SHAPE_DEFAULTS[shape] ?? { aspect: 1, scale: 1 };
   const modelAspectRatio = Number(source.modelAspectRatio);
   const footprintScale = Number(source.footprintScale);
-  const topTexture = normalizeTexturePath(source.topTexture);
-  const sideTexture = normalizeTexturePath(source.sideTexture);
   return {
     version: 1,
     enabled: source.enabled !== false,
@@ -108,7 +134,7 @@ export function normalizeAppearance(source = {}) {
     topColor: COLOR_PATTERN.test(source.topColor) ? source.topColor : DEFAULT_APPEARANCE.topColor,
     sideColor: COLOR_PATTERN.test(source.sideColor) ? source.sideColor : DEFAULT_APPEARANCE.sideColor,
     topTexture,
-    sideTexture
+    sideTexture: legacyFacadeShape && isHouseShape(shape) ? HOUSE_WALL_TEXTURES[legacyFacadeShape] : sideTexture
   };
 }
 

@@ -7,6 +7,7 @@
  */
 
 import { getDioramaSetting, registerDioramaSettings } from "./diorama-settings.mjs";
+import { placementMapIsReady } from "./diorama-view-state.mjs";
 
 const DIORAMA_MOD_ID = "rutz-diorama";
 const FXMASTER_MOD_ID = "fxmaster";
@@ -1565,13 +1566,194 @@ function buildSceneParticleDimensions(cssW, cssH) {
     };
 }
 
-function isUprightGroundParticle(rec) {
-    if (String(rec?.type ?? "").toLowerCase() !== "fireparticles") return false;
+function fireField(rec) {
+    if (String(rec?.type ?? "").toLowerCase() !== "fireparticles") return null;
     const effect = rec?.effect;
-    return Boolean(
-        Array.isArray(effect?._fxmManualField?.sprites)
-        || Array.isArray(effect?._fxmPersistentField?.sprites)
-    );
+    if (Array.isArray(effect?._fxmManualField?.sprites)) return effect._fxmManualField;
+    return Array.isArray(effect?._fxmPersistentField?.sprites) ? effect._fxmPersistentField : null;
+}
+
+const originalFireLayerVisibility = new WeakMap();
+const originalFireGlowFilterState = new WeakMap();
+const fireGlowAlphaMultipliers = new WeakMap();
+
+function fireSourceLayers(field) {
+    return new Set((field?.sprites ?? []).map((sprite) => sprite?.parent)
+        .filter((layer) => layer && layer !== field.wrapper));
+}
+
+function hasFireGlow(field) {
+    if (field?.spriteMap instanceof Map) {
+        for (const entry of field.spriteMap.values()) {
+            if (entry?.glowSprite && entry.glowGroup?.layer?._fxmFireFilters?.length) return true;
+        }
+        return false;
+    }
+    const sourceLayers = fireSourceLayers(field);
+    return (field?.wrapper?.children ?? []).some((layer) => !sourceLayers.has(layer) && layer?._fxmFireFilters?.length);
+}
+
+function fireGlowFilters(field) {
+    const filters = new Set();
+    const addFromLayer = (layer) => {
+        for (const filter of layer?._fxmFireFilters ?? []) {
+            if (filter && typeof filter === "object" && typeof filter.knockout === "boolean") filters.add(filter);
+        }
+    };
+    if (field?.spriteMap instanceof Map) {
+        for (const entry of field.spriteMap.values()) addFromLayer(entry?.glowGroup?.layer);
+    } else {
+        const sourceLayers = fireSourceLayers(field);
+        for (const layer of field?.wrapper?.children ?? []) {
+            if (!sourceLayers.has(layer)) addFromLayer(layer);
+        }
+    }
+    return filters;
+}
+
+/** 深度接管时让屏幕辉光只保留滤镜外发光，火焰本体由场景深度绘制。 */
+function setFireGlowHaloOnly(field, enabled) {
+    for (const filter of fireGlowFilters(field)) {
+        if (enabled) {
+            if (!originalFireGlowFilterState.has(filter)) {
+                originalFireGlowFilterState.set(filter, { knockout: filter.knockout, innerStrength: filter.innerStrength });
+            }
+            if (filter.knockout !== true) filter.knockout = true;
+            if (typeof filter.innerStrength === "number" && filter.innerStrength !== 0) filter.innerStrength = 0;
+        } else if (originalFireGlowFilterState.has(filter)) {
+            const original = originalFireGlowFilterState.get(filter);
+            if (filter.knockout !== original.knockout) filter.knockout = original.knockout;
+            if (typeof original.innerStrength === "number" && filter.innerStrength !== original.innerStrength) {
+                filter.innerStrength = original.innerStrength;
+            }
+            originalFireGlowFilterState.delete(filter);
+        }
+    }
+}
+
+function setFireSourceLayersVisible(field, visible) {
+    for (const layer of fireSourceLayers(field)) {
+        if (!originalFireLayerVisibility.has(layer)) originalFireLayerVisibility.set(layer, layer.visible !== false);
+        layer.visible = visible ? originalFireLayerVisibility.get(layer) : false;
+    }
+}
+
+/** 把 FXMaster+ 单独的辉光克隆对齐到经相机投影的火焰精灵，并套用视野透明度。 */
+function syncFireGlowProjection(field, sprite, index, alpha, glowLayer) {
+    const glow = fireGlowSpriteFor(field, sprite, index, glowLayer);
+    if (!sprite?.position || !glow?.position) return false;
+    if (typeof glow.position.set === "function") glow.position.set(sprite.position.x, sprite.position.y);
+    else Object.assign(glow.position, { x: sprite.position.x, y: sprite.position.y });
+    if (sprite.scale && glow.scale) {
+        if (typeof glow.scale.set === "function") glow.scale.set(sprite.scale.x, sprite.scale.y);
+        else Object.assign(glow.scale, { x: sprite.scale.x, y: sprite.scale.y });
+    }
+    glow.rotation = sprite.rotation ?? 0;
+    if (!fireGlowAlphaMultipliers.has(glow)) {
+        const sourceAlpha = Number(sprite.alpha ?? 1);
+        fireGlowAlphaMultipliers.set(glow, sourceAlpha > 1e-4 ? (Number(glow.alpha ?? sourceAlpha) / sourceAlpha) : 0.62);
+    }
+    glow.alpha = Math.min(1, Math.max(0, alpha * fireGlowAlphaMultipliers.get(glow)));
+    glow.visible = sprite.visible !== false && alpha >= 0.004;
+    const sourceAlpha = Number(sprite.alpha ?? 1);
+    glow._xjzlProjectedX = sprite.position.x;
+    glow._xjzlProjectedY = sprite.position.y;
+    glow._xjzlProjectedScaleX = sprite.scale?.x ?? 1;
+    glow._xjzlProjectedScaleY = sprite.scale?.y ?? 1;
+    glow._xjzlProjectedRotation = sprite.rotation ?? 0;
+    glow._xjzlProjectedVisibility = sourceAlpha > 1e-4 ? Math.max(0, Math.min(1, alpha / sourceAlpha)) : 0;
+    return glow.visible;
+}
+
+function fireGlowSpriteFor(field, sprite, index, glowLayer) {
+    if (field?.spriteMap instanceof Map) {
+        return field.spriteMap.get(sprite?._fxmManualPlacementId)?.glowSprite ?? null;
+    }
+    return glowLayer?.children?.[index] ?? null;
+}
+
+/** FXMaster+ ticker 会重置手动辉光副本；绘制前恢复本帧投影和视野透明度。 */
+function restoreProjectedFireGlows(field) {
+    const sprites = field?.sprites ?? [];
+    const manual = field?.spriteMap instanceof Map;
+    let glowLayer = null;
+    if (!manual) {
+        const sourceLayers = fireSourceLayers(field);
+        glowLayer = (field?.wrapper?.children ?? []).find((layer) => !sourceLayers.has(layer));
+    }
+    for (let index = 0; index < sprites.length; index++) {
+        const sprite = sprites[index];
+        if (!sprite || sprite.destroyed) continue;
+        const glow = fireGlowSpriteFor(field, sprite, index, glowLayer);
+        if (!glow?.position || !Number.isFinite(glow._xjzlProjectedX) || !Number.isFinite(glow._xjzlProjectedY)) continue;
+        if (typeof glow.position.set === "function") glow.position.set(glow._xjzlProjectedX, glow._xjzlProjectedY);
+        else Object.assign(glow.position, { x: glow._xjzlProjectedX, y: glow._xjzlProjectedY });
+        if (glow.scale) {
+            if (typeof glow.scale.set === "function") glow.scale.set(glow._xjzlProjectedScaleX, glow._xjzlProjectedScaleY);
+            else Object.assign(glow.scale, { x: glow._xjzlProjectedScaleX, y: glow._xjzlProjectedScaleY });
+        }
+        glow.rotation = glow._xjzlProjectedRotation;
+        const alphaMultiplier = fireGlowAlphaMultipliers.get(glow) ?? 1;
+        glow.alpha = Math.min(1, Math.max(0,
+            Number(sprite.alpha ?? 1) * glow._xjzlProjectedVisibility * alphaMultiplier));
+        glow.visible = sprite.visible !== false && glow._xjzlProjectedVisibility >= 0.004;
+    }
+}
+
+const fireAtlasFrames = new WeakMap();
+
+/** 用同一张静态图集和每一帧的 UV 驱动火焰，无需逐帧拷贝或上传贴图。 */
+function fireAtlasFrame(texture) {
+    if (!texture || texture.valid === false || texture.rotate) return null;
+    const cached = fireAtlasFrames.get(texture);
+    if (cached) return cached;
+    const base = texture.baseTexture ?? texture.source;
+    const source = base?.resource?.source ?? base?.resource;
+    const frame = texture.frame;
+    if (!source || source.complete === false || !(source.naturalWidth ?? source.width) || !frame
+        || !(base.width > 0 && base.height > 0 && frame.width > 0 && frame.height > 0)) return null;
+    const { x, y, width, height } = frame;
+    const result = { source, uv: [x / base.width, y / base.height, (x + width) / base.width, (y + height) / base.height] };
+    fireAtlasFrames.set(texture, result);
+    return result;
+}
+
+/** 两条绘制路径共用火焰的世界落点。PIXI 回退路径会暂时写入屏幕坐标。 */
+function fireWorldPosition(sprite, wrapper) {
+    const x = Number(sprite.position?.x) || 0;
+    const y = Number(sprite.position?.y) || 0;
+    if (sprite._xjzlLastScreenX !== x || sprite._xjzlLastScreenY !== y) {
+        sprite._xjzlWorldX = x + (Number(wrapper?._xjzlWorldOffsetX ?? wrapper?.position?.x) || 0);
+        sprite._xjzlWorldY = y + (Number(wrapper?._xjzlWorldOffsetY ?? wrapper?.position?.y) || 0);
+    }
+    return [sprite._xjzlWorldX, sprite._xjzlWorldY];
+}
+
+function fireQuad(sprite, atlas, x, y, z, cam, flat, size, alpha) {
+    const { right, back, vp } = cam;
+    const up = flat ? [right[2], 0, -right[0]] : cam.up;
+    const { width, height } = sprite.texture.orig ?? sprite.texture.frame;
+    const restoreScale = sprite._xjzlScaledBaseScale > 0 && sprite._xjzlScaledBaseScale === sprite._fxmFireBaseScale
+        ? sprite._xjzlOrigBaseScale / sprite._xjzlScaledBaseScale : 1;
+    const w = width * sprite.scale.x * restoreScale / size;
+    const h = height * sprite.scale.y * restoreScale / size;
+    if (!Number.isFinite(w) || !Number.isFinite(h) || !w || !h) return null;
+    // 为旋转后的火焰留出边距，只提交与视口有交集的四边形。
+    const radius = Math.abs(w) + Math.abs(h);
+    const clipX = vp[0] * x + vp[4] * y + vp[8] * z + vp[12];
+    const clipY = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
+    if (Math.abs(clipX) > 1 + radius / cam.halfW || Math.abs(clipY) > 1 + radius / cam.halfH) return null;
+
+    const c = Math.cos(sprite.rotation ?? 0), s = Math.sin(sprite.rotation ?? 0);
+    const ax = right.map((v, i) => (v * c - up[i] * s) * w);
+    const ay = right.map((v, i) => (-v * s - up[i] * c) * h);
+    const anchorX = sprite.anchor?.x ?? 0.5, anchorY = sprite.anchor?.y ?? 0.64;
+    // 少量抬升避免与地表争深度。采用精灵锚点，缩放和旋转都围绕火焰落脚处。
+    const origin = [x, y + 0.02, z];
+    const p0 = origin.map((v, i) => v - ax[i] * anchorX - ay[i] * anchorY);
+    const tint = Number(sprite.tint ?? 0xffffff);
+    return { ...atlas, p0, ax, ay, alpha, tint: [(tint >> 16 & 255) / 255, (tint >> 8 & 255) / 255, (tint & 255) / 255],
+        depth: x * back[0] + y * back[1] + z * back[2] };
 }
 
 function syncGlowSpriteGeometry(src, glow) {
@@ -1989,6 +2171,8 @@ class DioramaPixiFxBridge {
     updateState(nextState) {
         if (this.destroyed) return;
         this.state = nextState;
+        this.fireScene = globalThis.canvas?.scene;
+        this.fireLevelId = globalThis.canvas?.level?.id;
         const needPixi = nextState.pixiFilters.length > 0 || nextState.pixiParticles.length > 0;
 
         if (!needPixi) {
@@ -2133,7 +2317,9 @@ class DioramaPixiFxBridge {
         for (const want of desiredList) {
             const EffectClass = ParticleMap[want.type];
             const manualPlacements = resolveViewerManualPlacements(EffectClass, want, scene);
-            const sig = stableParticleSignature(want, manualPlacements);
+            const signature = stableParticleSignature(want, manualPlacements);
+            const sig = want.type.toLowerCase() === "fireparticles"
+                ? `${scene?.id ?? ""}|${this.fireLevelId ?? ""}|${signature}` : signature;
             desiredMetaByUid.set(want.uid, { want, EffectClass, manualPlacements, sig });
         }
 
@@ -2334,7 +2520,7 @@ class DioramaPixiFxBridge {
         const PIXI = globalThis.PIXI;
         for (const rec of this.particles.values()) {
             if (rec.failed || !rec.container) continue;
-            if (isUprightGroundParticle(rec)) {
+            if (fireField(rec)) {
                 if (rec.container.mask) rec.container.mask = null;
                 continue;
             }
@@ -2384,20 +2570,90 @@ class DioramaPixiFxBridge {
         const canProject = Boolean(renderer && metrics && typeof renderer.project === "function");
 
         for (const rec of this.particles.values()) {
-            if (rec.failed || !rec.container) continue;
+            if (rec.failed || !rec.container || rec.worldFire) continue;
             if (!canProject) {
                 rec.container.visible = false;
                 continue;
             }
-            if (isUprightGroundParticle(rec)) {
-                this._syncUprightFireParticle(rec, renderer, metrics);
+            const field = fireField(rec);
+            if (field) {
+                this._syncUprightFireParticle(rec, field, renderer, metrics);
             } else {
                 this._syncAffinePlaneParticle(rec, renderer, metrics);
             }
         }
     }
 
-    _syncUprightFireParticle(rec, renderer, metrics) {
+    _fireRegionTest(rec) {
+        const region = rec.spec.scope === "region" && rec.spec.region
+            ? buildRegionContainsTester(rec.spec.region) : null;
+        const suppressed = rec.spec.scope === "scene"
+            ? this.state.suppressParticles.map(({ region }) => buildRegionContainsTester(region)).filter(Boolean) : [];
+        return (x, y) => (!region || region(x, y)) && !suppressed.some(test => test(x, y));
+    }
+
+    /** FXMaster+ 保持火焰模拟，深度通道仅接管贴图能被 Rutz 直接使用的实例。 */
+    collectWorldFireDraws(renderer, cam, flat, deferred) {
+        const draws = [];
+        if (!this.particles.size) return draws;
+        const { scene, level } = globalThis.canvas ?? {};
+        if (scene !== this.fireScene || level?.id !== this.fireLevelId
+            || !placementMapIsReady(this.view, scene?.id, level?.id, scene)) return draws;
+        const metrics = getDioramaGridMetrics();
+        if (!metrics) return draws;
+        const { ox, oy, size } = metrics;
+        const { cols, rows } = renderer;
+
+        for (const rec of this.particles.values()) {
+            const field = !rec.failed && fireField(rec);
+            if (!field) continue;
+            const contains = this._fireRegionTest(rec);
+            const start = draws.length;
+            rec.worldFire = true;
+            const keepGlow = hasFireGlow(field) && !deferred;
+            rec.worldFireGlow = false;
+            let glowLayer = null;
+            if (keepGlow) {
+                this._syncUprightFireParticle(rec, field, renderer, metrics);
+                const sourceLayers = fireSourceLayers(field);
+                glowLayer = (field.wrapper?.children ?? []).find((layer) => !sourceLayers.has(layer));
+            }
+            let visibleGlow = false;
+            for (let index = 0; index < (deferred ? 0 : field.sprites.length); index++) {
+                const sprite = field.sprites[index];
+                if (!sprite || sprite.destroyed) continue;
+                const [wx, wy] = fireWorldPosition(sprite, field.wrapper);
+                const x = (wx - ox) / size, z = (wy - oy) / size;
+                const onBoard = x >= 0 && x < cols && z >= 0 && z < rows && contains(wx, wy);
+                const visibility = onBoard ? renderer.visAt(x, z) : 0;
+                const alpha = (sprite.alpha ?? 1) * visibility;
+                // PIXI 投影路径会因区域抑制暂时隐藏精灵；这里按当前区域重新计算显隐。
+                const visible = onBoard && alpha >= 0.004;
+                if (sprite.visible !== visible) sprite.visible = visible;
+                if (keepGlow) visibleGlow = syncFireGlowProjection(field, sprite, index, alpha, glowLayer) || visibleGlow;
+                if (!onBoard || alpha < 0.004) continue;
+                const atlas = fireAtlasFrame(sprite.texture);
+                if (!atlas) {
+                    // 单个效果整体回退，避免同一组火焰同时走两条绘制路径。
+                    draws.length = start;
+                    rec.worldFire = false;
+                    break;
+                }
+                const draw = fireQuad(sprite, atlas, x, sampleWorldHeight(renderer, x, z), z, cam, flat, size, alpha);
+                if (draw) {
+                    draw.owner = rec;
+                    draws.push(draw);
+                }
+            }
+            setFireSourceLayersVisible(field, !rec.worldFire);
+            setFireGlowHaloOnly(field, rec.worldFire);
+            rec.worldFireGlow = rec.worldFire && visibleGlow;
+            rec.container.visible = rec.worldFire ? rec.worldFireGlow : true;
+        }
+        return draws.sort((a, b) => a.depth - b.depth);
+    }
+
+    _syncUprightFireParticle(rec, field, renderer, metrics) {
         const origin = renderer.project([0, 0, 0]);
         if (!origin || !Number.isFinite(origin.x) || !Number.isFinite(origin.y)) {
             rec.container.visible = false;
@@ -2409,18 +2665,7 @@ class DioramaPixiFxBridge {
         const cols = Number(renderer?.cols) > 0 ? renderer.cols : metrics.cols;
         const rows = Number(renderer?.rows) > 0 ? renderer.rows : metrics.rows;
 
-        const regionTest = rec.spec.scope === "region" && rec.spec.region
-            ? buildRegionContainsTester(rec.spec.region)
-            : null;
-        const suppressTests = rec.spec.scope === "scene" && this.state.suppressParticles.length > 0
-            ? this.state.suppressParticles.map(r => buildRegionContainsTester(r.region)).filter(Boolean)
-            : [];
-
-        const field = rec.effect?._fxmManualField || rec.effect?._fxmPersistentField;
-        if (!field || !Array.isArray(field.sprites)) {
-            rec.container.visible = false;
-            return;
-        }
+        const contains = this._fireRegionTest(rec);
 
         const wrapper = field.wrapper;
         if (wrapper && !wrapper._xjzlOffsetCaptured) {
@@ -2433,34 +2678,25 @@ class DioramaPixiFxBridge {
                 wrapper.position.y = 0;
             }
         }
-        const offsetX = Number(wrapper?._xjzlWorldOffsetX) || 0;
-        const offsetY = Number(wrapper?._xjzlWorldOffsetY) || 0;
-
         for (const sprite of field.sprites) {
             if (!sprite || sprite.destroyed) continue;
-            const curX = Number(sprite.position?.x) || 0;
-            const curY = Number(sprite.position?.y) || 0;
-            if (sprite._xjzlLastScreenX !== curX || sprite._xjzlLastScreenY !== curY) {
-                sprite._xjzlWorldX = curX + offsetX;
-                sprite._xjzlWorldY = curY + offsetY;
-            }
-
-            const wx = sprite._xjzlWorldX;
-            const wy = sprite._xjzlWorldY;
+            const [wx, wy] = fireWorldPosition(sprite, wrapper);
             const gx = (wx - metrics.ox) / metrics.size;
             const gz = (wy - metrics.oy) / metrics.size;
 
             const inBoard = gx >= -0.05 && gx <= cols + 0.05 && gz >= -0.05 && gz <= rows + 0.05;
-            const inRegion = !regionTest || regionTest(wx, wy);
-            const suppressed = suppressTests.some(fn => fn(wx, wy));
-
-            if (!inBoard || !inRegion || suppressed) {
+            if (!inBoard || !contains(wx, wy)) {
                 sprite.visible = false;
                 continue;
             }
 
             const clampedGx = Math.max(0, Math.min(cols, gx));
             const clampedGz = Math.max(0, Math.min(rows, gz));
+            const visibility = typeof renderer.visAt === "function" ? Number(renderer.visAt(clampedGx, clampedGz)) : 1;
+            if (!(visibility >= 0.004)) {
+                sprite.visible = false;
+                continue;
+            }
             const gy = sampleWorldHeight(renderer, clampedGx, clampedGz);
             const p = renderer.project([gx, gy, gz]);
             if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
@@ -2535,7 +2771,14 @@ class DioramaPixiFxBridge {
 
     _renderTick() {
         if (this.destroyed || !this.app?.renderer) return;
-        if (this.filters.size === 0 && this.particles.size === 0) return;
+        let hasOverlay = this.filters.size > 0;
+        for (const rec of this.particles.values()) {
+            if (hasOverlay) break;
+            hasOverlay = !rec.worldFire || rec.worldFireGlow;
+        }
+        const display = hasOverlay ? "block" : "none";
+        if (this.canvasEl && this.canvasEl.style.display !== display) this.canvasEl.style.display = display;
+        if (!hasOverlay) return;
 
         // 仅在 view.renderer.render() 同步帧捕获成功后才显示 sourceSprite；
         // 异步 ticker 回调禁止从 preserveDrawingBuffer=false 的画布抓帧，以免采样到全黑背缓冲。
@@ -2547,6 +2790,11 @@ class DioramaPixiFxBridge {
 
         this._syncAllMasks();
         this._syncParticleTransforms();
+        for (const rec of this.particles.values()) {
+            if (!rec.worldFire || !rec.worldFireGlow) continue;
+            const field = fireField(rec);
+            if (field) restoreProjectedFireGlows(field);
+        }
 
         try {
             this.app.renderer.render(this.app.stage);
@@ -2640,6 +2888,35 @@ class DioramaPixiFxBridge {
 /* -------------------------------------------- */
 
 const activeBridgeByView = new WeakMap();
+
+/** 取当前视图的火焰四边形，交给已有的场景深度缓冲绘制。 */
+export function collectDioramaWorldFireDraws(view, renderer, cam, flat, deferred = false) {
+    const bridge = activeBridgeByView.get(view);
+    if (bridge?.destroyed === false && !bridge.worldFireFailed) return bridge.collectWorldFireDraws(renderer, cam, flat, deferred);
+    return [];
+}
+
+/**
+ * 深度绘制失败时恢复当前视图或指定效果的 PIXI 火焰；指定记录可让失败只影响单个效果并保留后续重试。
+ * @param {object} view - Rutz 的 DioramaView 实例。
+ * @param {Set<object>|null} [failedRecords] - 仅回退这些粒子记录；省略时停用当前视图的火焰深度路径。
+ */
+export function restoreDioramaOverlayFire(view, failedRecords = null) {
+    const bridge = activeBridgeByView.get(view);
+    if (!bridge) return;
+    if (!(failedRecords instanceof Set)) bridge.worldFireFailed = true;
+    for (const rec of bridge.particles.values()) {
+        if (failedRecords instanceof Set && !failedRecords.has(rec)) continue;
+        rec.worldFire = false;
+        rec.worldFireGlow = false;
+        const field = fireField(rec);
+        if (field) {
+            setFireSourceLayersVisible(field, true);
+            setFireGlowHaloOnly(field, false);
+        }
+        if (rec.container) rec.container.visible = true;
+    }
+}
 
 /**
  * 获取处于可见状态的 2.5D FXMaster PIXI 覆盖画布，供绝招反冲等外部动画同步位移。
@@ -2736,6 +3013,7 @@ export function installDioramaFxMasterBridge(view, isActive = () => true) {
         registerHook("updateRegion", onRegionMutated);
         registerHook("deleteRegion", onRegionMutated);
         for (const h of [
+            "canvasReady",
             "createRegion",
             "createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior",
             "lightingRefresh"

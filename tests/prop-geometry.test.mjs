@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BUILTIN_PRESETS } from "../scripts/prop-browser.mjs";
 import { buildPropContactShadow, buildPropGeometry, fitPlacementToModel } from "../scripts/prop-geometry.mjs";
-import { DEFAULT_APPEARANCE, normalizeAppearance } from "../scripts/props-data.mjs";
+import { DEFAULT_APPEARANCE, isHouseShape, normalizeAppearance } from "../scripts/props-data.mjs";
 
 function assertValidMesh(mesh) {
   assert.ok(mesh.length > 0);
@@ -165,6 +165,41 @@ test("山松固定树干和主枝，冠面由固定内缘渐变到可摆动外�
   assert.ok(surface.some((value) => value > 3.5 && value <= 4));
   assert.ok(surface.every((value) => value === 1 || (value >= 3 && value <= 4)));
   assert.ok(mesh.length / 33 < 2000, "透明枝叶应保持在单树三角面预算内");
+});
+
+test("房屋网格包含四面墙、屋檐和坡屋顶，旋转跟随图块并保持低面数", () => {
+  for (const { footprint, appearance } of BUILTIN_PRESETS.filter(({ appearance }) => isHouseShape(appearance.shape))) {
+    const placement = { ...makePlacement(appearance.shape, { ...footprint, height: appearance.height }),
+      appearance, rotation: 0 };
+    const mesh = buildPropGeometry(placement);
+    assert.ok(mesh.length / 33 <= 60);
+    assert.ok(mesh.every(Number.isFinite));
+    assert.deepEqual(new Set(mesh.filter((_, i) => i % 11 === 9)), new Set([1, 2, 5]));
+    const atlasCells = Array.from({ length: 4 }, (_, i) => {
+      const offset = i * 66;
+      return [mesh[offset + 7] > 0.5, mesh[offset + 8] > 0.5];
+    });
+    assert.deepEqual(atlasCells, [[true, true], [true, false], [false, true], [false, false]]);
+    const bounds = meshBounds(mesh), rotated = meshBounds(buildPropGeometry({ ...placement, rotation: 90 }));
+    assert.ok(Math.abs(bounds.height - appearance.height) < 1e-5);
+    assert.ok(bounds.width <= footprint.width && bounds.depth <= footprint.depth);
+    assert.ok(Math.abs(bounds.width - rotated.depth) < 1e-5);
+    assert.ok(Math.abs(bounds.depth - rotated.width) < 1e-5);
+    assert.ok(buildPropContactShadow(placement, placement.baseY).length > 0);
+  }
+});
+
+test("原三款房屋缩小默认选区后仍沿用各自宽深比，高度与宽度同步缩小", () => {
+  for (const [id, oldWidth, oldDepth, oldHeight] of [
+    ["plaster-house", 4, 3, 1.9], ["timber-house", 5, 3, 2.05], ["thatched-house", 3, 2, 1.3]
+  ]) {
+    const { appearance, footprint } = BUILTIN_PRESETS.find((preset) => preset.id === id);
+    const fitted = fitPlacementToModel({ ...footprint, appearance });
+    assert.equal(appearance.modelAspectRatio, oldWidth / oldDepth);
+    assert.ok(fitted.width < oldWidth && fitted.depth < oldDepth);
+    assert.ok(Math.abs(fitted.width / oldWidth - fitted.depth / oldDepth) < 1e-9);
+    assert.ok(Math.abs(appearance.height - oldHeight * fitted.width / oldWidth) <= 0.025);
+  }
 });
 
 test("巨石底缘延伸到低侧地形，主岩脊不随单点高差变形", () => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { applyAppearanceToTileTargets, BUILTIN_PRESETS, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
-import { DEFAULT_APPEARANCE, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
+import { DEFAULT_APPEARANCE, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
 
 async function withGlobalsAsync(values, callback) {
   const keys = Object.keys(values);
@@ -20,7 +20,7 @@ async function withGlobalsAsync(values, callback) {
 }
 
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 18);
+  assert.equal(BUILTIN_PRESETS.length, 23);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -91,7 +91,7 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
     ["../resource/materials/old-well-stone-side.png", false],
     ["../resource/materials/training-wood-top.png", false],
     ["../resource/materials/training-wood-side.png", false],
-    ...BUILTIN_PRESETS.slice(8).flatMap(({ topView, appearance }) =>
+    ...BUILTIN_PRESETS.slice(8).filter(({ appearance }) => !isHouseShape(appearance.shape)).flatMap(({ topView, appearance }) =>
       [[topView, true], [appearance.topTexture, false], [appearance.sideTexture, false]]
         .map(([path, alpha]) => [path.replace(`modules/${MODULE_ID}/`, "../"), alpha]))
   ]) {
@@ -100,6 +100,30 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
     assert.equal(image.toString("ascii", 12, 16), "IHDR");
     assert.ok(image.readUInt32BE(16) >= 512 && image.readUInt32BE(20) >= 512);
     if (requiresAlpha) assert.equal(image[25], 6, "2D 顶视图必须包含 RGBA 透明通道");
+  }
+});
+
+test("房屋预设使用四象限墙面图集和透明预览，顶视图与模型比例一致", () => {
+  const houses = BUILTIN_PRESETS.filter(({ appearance }) => isHouseShape(appearance.shape));
+  assert.deepEqual(houses.map(({ footprint }) => footprint), [
+    { width: 3, depth: 2 }, { width: 3, depth: 2 }, { width: 2, depth: 2 },
+    { width: 3, depth: 2 }, { width: 2, depth: 2 }
+  ]);
+  for (const { topView, modelPreview, catalogImage, appearance } of houses) {
+    assert.equal(topView, appearance.topTexture);
+    for (const path of new Set([topView, appearance.sideTexture, modelPreview, catalogImage])) {
+      const png = readFileSync(new URL(path.replace(`modules/${MODULE_ID}/`, "../"), import.meta.url));
+      assert.equal(png.toString("ascii", 12, 16), "IHDR");
+      assert.equal(png[25], path === appearance.sideTexture ? 2 : 6);
+      assert.ok(png.readUInt32BE(16) >= 280 && png.readUInt32BE(20) >= 160);
+      if (path === appearance.sideTexture) {
+        assert.equal(png.readUInt32BE(16), 1024);
+        assert.equal(png.readUInt32BE(20), 512);
+      }
+      if (path === topView) {
+        assert.ok(Math.abs(png.readUInt32BE(16) / png.readUInt32BE(20) - appearance.modelAspectRatio) < 0.01);
+      }
+    }
   }
 });
 
@@ -500,21 +524,23 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     await app.place();
     await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
     await windowListeners.get("pointerup")(pointerEvent("pointerup", 41, 60));
-    assert.equal(previewData.width, 100);
-    assert.equal(previewData.height, 100);
+    assert.equal(previewData.width, 300);
+    assert.equal(previewData.height, 200);
     assert.equal(previewData.texture.fit, "contain");
     assert.equal(previewData.texture.scaleX, 1);
     assert.equal(previewData.flags[RUTZ_MODULE_ID].show, "3d");
     assert.equal(previewData.flags[RUTZ_MODULE_ID].tileMode, MANAGED_RUTZ_TILE_MODE);
     assert.equal(previewData.flags[MODULE_ID]._managedRutzDisplay.managedValue, "3d");
-    assert.equal(previewData.x, 250);
-    assert.equal(previewData.y, 350);
+    assert.equal(previewData.x, 350);
+    assert.equal(previewData.y, 400);
     assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 2);
 
     assert.equal(openPropBrowser(view), true);
     const browserContext = await app._prepareContext({});
-    assert.equal(browserContext.groups.length, 8);
-    assert.deepEqual(browserContext.variants.map(({ id }) => id), ["ironbound-crate", "sealed-wine-jar", "stone-lantern"]);
+    assert.equal(browserContext.groups.length, 9);
+    assert.deepEqual(browserContext.variants.map(({ id }) => id), [
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion"
+    ]);
     app.chooseGroup("furniture");
     app.choosePreset("builtin:wooden-long-table");
     const table = await app._prepareContext({});
@@ -552,6 +578,38 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.deepEqual([previewData.width, previewData.height], [300, 200]);
     assert.equal(previewData.flags[MODULE_ID].shape, "weathered-rock-cluster");
     assert.equal(previewData.flags[MODULE_ID].height, 1.31);
+
+    app.chooseGroup("buildings");
+    const buildings = await app._prepareContext({});
+    assert.equal(buildings.previewName, "白墙瓦房");
+    assert.equal(buildings.placementFootprint, "3 × 2 格");
+    assert.deepEqual(buildings.variants.map(({ id }) => id), [
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion"
+    ]);
+    assert.match(buildings.groups.find(({ selected }) => selected).image, /plaster-house-facade\.png$/);
+    for (const [id, size] of [["timber-house", [300, 200]], ["vermillion-manor", [300, 200]], ["jade-pavilion", [200, 200]]]) {
+      app.choosePreset(`builtin:${id}`);
+      const house = await app._prepareContext({});
+      assert.equal(house.isHouse, true);
+      assert.ok(house.previewHouse.endsWith(`/${id}-model.png`));
+      for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "topTexture", "sideTexture"]) {
+        controls[field] = { value: String(house.appearance[field]) };
+      }
+      app.draft = { ...app.draft, topColor: "#7c624b", sideColor: "#443a33" };
+      delete controls.topColor;
+      delete controls.sideColor;
+      await app.place();
+      await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
+      await windowListeners.get("pointerup")(pointerEvent("pointerup", 40, 60));
+      assert.deepEqual([previewData.width, previewData.height], size);
+      assert.equal(previewData.flags[MODULE_ID].shape, id);
+      assert.equal(previewData.flags[MODULE_ID].topColor, "#7c624b");
+      assert.equal(previewData.flags[MODULE_ID].sideColor, "#443a33");
+      assert.ok(previewData.flags[MODULE_ID].sideTexture.endsWith(`/${id}-walls.png`));
+      assert.equal(previewData.texture.src, house.previewTopView);
+      assert.equal(previewData.texture.fit, "contain");
+      assert.deepEqual(previewData.levels, ["level-1"]);
+    }
     cancelPropPlacement(view);
   });
 

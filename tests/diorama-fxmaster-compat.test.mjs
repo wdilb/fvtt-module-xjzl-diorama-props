@@ -9,6 +9,7 @@ import {
     buildRegionMaskGrid,
     buildSuppressionMaskGrid,
     collectDioramaFxMasterState,
+    collectDioramaWorldFireDraws,
     computeDioramaPlaneMatrix,
     getDioramaFxMasterOverlayElement,
     getDioramaGridMetrics,
@@ -19,7 +20,8 @@ import {
     projectRegionPolygonsToScreen,
     registerDioramaFxMasterSetting,
     resolveFxMasterPictures,
-    resolveWeatherKind
+    resolveWeatherKind,
+    restoreDioramaOverlayFire
 } from "../scripts/diorama-fxmaster-compat.mjs";
 import {
     getDioramaRecoilElements,
@@ -904,9 +906,16 @@ test("fireparticles 与仿射平面粒子在 2.5D 下保持场景尺寸、贴合
         polygonTree: { testPoint: ({ x, y }) => x >= 200 && x < 400 && y >= 200 && y < 400 }
     };
     const scene = { id: "s25", flags: { fxmaster: {} }, regions: [suppressRegion, manualRegion] };
+    view._historyKey = `${scene.id}|`;
 
     // 1. 持久模式火焰模拟（含 wrapper 偏移与 glowLayer 兄弟容器）
     let capturedPersistentDimensions = null;
+    let persistentSourceLayer = null;
+    let persistentGlowLayer = null;
+    let persistentGlowFilter = null;
+    let manualGlowFilter = null;
+    let manualSourceLayer = null;
+    let manualGlowRoot = null;
     const persistentSprites = [];
     const persistentGlowSprites = [];
     class FakePersistentFire extends MockContainer {
@@ -922,8 +931,12 @@ test("fireparticles 与仿射平面粒子在 2.5D 下保持场景尺寸、贴合
 
             const glowLayer = new MockContainer();
             const fireLayer = new MockContainer();
+            persistentGlowFilter = { knockout: false, innerStrength: 0.2 };
+            glowLayer._fxmFireFilters = [persistentGlowFilter];
             wrapper.addChild(glowLayer);
             wrapper.addChild(fireLayer);
+            persistentGlowLayer = glowLayer;
+            persistentSourceLayer = fireLayer;
 
             // (1) 棋盘外 (local 550+20=570 -> gx=4.7 > 4.05)；(2) 抑制区内 (local 130+20=150, 240+10=250)；
             // (3) 棋盘内高台区 (local 330+20=350, 290+10=300 -> gx=2.5, gz=1.0, gy=2)
@@ -949,8 +962,8 @@ test("fireparticles 与仿射平面粒子在 2.5D 下保持场景尺寸、贴合
     // 2. 手动放置模式火焰模拟（每帧 sync 重设 placement.x/y，Region 内/外过滤 + glowSprite）
     let manualEffectRef = null;
     const manualPlacements = [
-        { id: "mIn", x: 350, y: 350 },
-        { id: "mOutRegion", x: 150, y: 250 }
+        { id: "mOutRegion", x: 150, y: 250 },
+        { id: "mIn", x: 350, y: 350 }
     ];
     class FakeManualFire extends MockContainer {
         constructor(opts) {
@@ -961,19 +974,33 @@ test("fireparticles 与仿射平面粒子在 2.5D 下保持场景尺寸、贴合
         play() {
             const wrapper = new MockContainer();
             this.addChild(wrapper);
+            const glowRoot = new MockContainer();
+            manualGlowRoot = glowRoot;
+            const glowLayer = new MockContainer();
+            manualGlowFilter = { knockout: false, innerStrength: 0.1 };
+            glowLayer._fxmFireFilters = [manualGlowFilter];
+            wrapper.addChild(glowRoot);
+            glowRoot.addChild(glowLayer);
             const fireLayer = new MockContainer();
             wrapper.addChild(fireLayer);
+            manualSourceLayer = fireLayer;
             const spriteMap = new Map();
             const sprites = [];
             for (const pl of manualPlacements) {
                 const s = new MockSprite();
                 s.position.set(pl.x, pl.y);
+                s._fxmManualPlacementId = pl.id;
                 s._fxmFireBaseScale = 0.5;
                 s.scale.set(0.5, 0.5);
                 fireLayer.addChild(s);
                 sprites.push(s);
-                const glowSprite = new MockSprite();
-                spriteMap.set(pl.id, { sprite: s, glowSprite });
+                const glowSprite = pl.id === "mIn" ? new MockSprite() : null;
+                if (glowSprite) glowLayer.addChild(glowSprite);
+                spriteMap.set(pl.id, {
+                    sprite: s,
+                    glowSprite,
+                    glowGroup: glowSprite ? { layer: glowLayer } : null
+                });
             }
             this._fxmManualField = {
                 wrapper,
@@ -1158,13 +1185,100 @@ test("fireparticles 与仿射平面粒子在 2.5D 下保持场景尺寸、贴合
         const manualSprites = manualEffectRef._fxmManualField.sprites;
         const manualInGlow = manualEffectRef._fxmManualField.spriteMap.get("mIn").glowSprite;
         const expectedManual = renderer.project([2.5, 2, 1.5]);
-        assert.equal(manualSprites[0].visible, true, "Region 内手动火焰应显示");
-        assert.equal(manualSprites[1].visible, false, "Region 外手动火焰应隐藏");
-        assert.ok(Math.abs(manualSprites[0].position.x - expectedManual.x) < 1e-6, "手动火焰被 sync() 覆盖后仍应投影到 2.5D 坐标");
-        assert.ok(Math.abs(manualSprites[0].scale.x - 1.0) < 1e-6, "手动火焰应随 2 倍缩放放大且不累乘");
+        assert.equal(manualSprites[1].visible, true, "Region 内手动火焰应显示");
+        assert.equal(manualSprites[0].visible, false, "Region 外手动火焰应隐藏");
+        assert.ok(Math.abs(manualSprites[1].position.x - expectedManual.x) < 1e-6, "手动火焰被 sync() 覆盖后仍应投影到 2.5D 坐标");
+        assert.ok(Math.abs(manualSprites[1].scale.x - 1.0) < 1e-6, "手动火焰应随 2 倍缩放放大且不累乘");
         assert.ok(Math.abs(manualInGlow.position.x - expectedManual.x) < 1e-6, "手动火焰辉光应同帧对齐");
+        assert.equal(manualGlowRoot.children[0].visible, true, "无辉光的区域外火焰不能隐藏其他点共用的辉光组");
 
+        const source = { width: 256, height: 256 };
+        const frame = (x) => ({ baseTexture: { resource: { source }, width: 256, height: 256 },
+            frame: { x, y: 0, width: 128, height: 128 }, orig: { width: 100, height: 100 } });
+        persistentSprites[2].texture = frame(0);
+        manualSprites[0].texture = frame(0);
+        manualSprites[1].texture = frame(128);
+        renderer.visAt = (x, z) => z > 1 ? 0.5 : 1;
+        const cam = { vp: new Float32Array(16), right: [1, 0, 0], up: [0, 0.8, -0.6], back: [0, 0.6, 0.8], halfW: 3, halfH: 3 };
+        const [raised, manual] = collectDioramaWorldFireDraws(view, renderer, cam, false);
+        assert.equal(raised.source, source);
+        assert.deepEqual(raised.uv, [0, 0, 0.5, 0.5]);
+        assert.deepEqual(manual.uv, [0.5, 0, 1, 0.5]);
+        assert.equal(manual.alpha, 0.5);
+        assert.equal(raised.ax[0], -0.3, "深度绘制保留镜像和世界尺寸，不继承回退路径的屏幕缩放");
+        const anchorY = raised.p0[1] + raised.ay[1] * 0.64;
+        assert.ok(Math.abs(anchorY - 2.02) < 1e-6, "火焰原锚点对准高台地面");
+        assert.equal(persistentContainer.visible, true, "世界空间火焰保留单独的 FXMaster+ 辉光层");
+        assert.equal(persistentSourceLayer.visible, false, "深度绘制后不再绘制 PIXI 火焰本体");
+        assert.equal(persistentGlowLayer.visible, true, "辉光滤镜容器保持可见");
+        assert.equal(persistentGlowFilter.knockout, true, "辉光覆盖层只输出光晕，不再重复绘制火焰本体");
+        assert.equal(persistentGlowFilter.innerStrength, 0, "深度绘制的火焰本体承担原内辉光");
+        assert.equal(manualGlowFilter.knockout, true);
+        assert.equal(manualContainer.visible, true, "手动火焰也保留单独的辉光层");
+        manualInGlow.position.set(manualPlacements[1].x, manualPlacements[1].y);
+        manualInGlow.alpha = 1;
+        tickerListeners[0]();
+        assert.ok(Math.abs(manualInGlow.position.x - expectedManual.x) < 1e-6, "FXMaster+ ticker 重置后绘制前恢复手动辉光投影");
+        assert.equal(manualInGlow.alpha, 0.5, "绘制前保留深度帧的视野透明度");
+        assert.equal(fishContainer.visible, true);
+
+        const flat = collectDioramaWorldFireDraws(view, renderer, cam, true);
+        assert.ok(flat.every(({ ax, ay }) => ax[1] === 0 && ay[1] === 0), "俯视采用贴地四边形");
+        renderer.visAt = () => 0;
+        assert.deepEqual(collectDioramaWorldFireDraws(view, renderer, cam, false), []);
+        assert.equal(persistentContainer.visible, false, "迷雾内火焰不会回到覆盖层");
+
+        view._historyKey = "other-scene|";
+        renderer.visAt = () => 1;
+        assert.deepEqual(collectDioramaWorldFireDraws(view, renderer, cam, false), []);
+        view._historyKey = `${scene.id}|`;
+
+        const manualField = manualEffectRef._fxmManualField;
+        const manualSpriteMap = manualField.spriteMap;
+        manualField.spriteMap = null;
+        manualSprites[0].visible = false;
+        manualPlacements[0].x = 350;
+        manualField.sync();
+        const reenteredRegion = collectDioramaWorldFireDraws(view, renderer, cam, false);
+        assert.ok(reenteredRegion.some(({ ax }) => ax[0] === 0.5), "无辉光火焰离开抑制区后应重新绘制");
+        assert.equal(manualSprites[0].visible, true);
+        manualField.spriteMap = manualSpriteMap;
+
+        renderer.visAt = (x, z) => z > 1 ? 1 : 0;
+        manualSprites[1].texture = null;
+        collectDioramaWorldFireDraws(view, renderer, cam, false);
+        tickerListeners[0]();
+        assert.equal(manualSprites[0].visible, false, "同组另一团火焰触发 PIXI 回退时，迷雾内火焰仍应隐藏");
+        assert.equal(manualSprites[1].visible, true);
+
+        renderer.visAt = () => 1;
+        manualSprites[1].texture = frame(128);
+        const retryableDraws = collectDioramaWorldFireDraws(view, renderer, cam, false);
+        const retryableManual = retryableDraws.find(({ uv }) => uv[0] === 0.5);
+        const retryableRaised = retryableDraws.find(({ uv }) => uv[0] === 0);
+        assert.ok(retryableManual && retryableRaised);
+        restoreDioramaOverlayFire(view, new Set([retryableManual.owner]));
+        assert.equal(manualSourceLayer.visible, true, "局部图集上传失败只恢复对应火焰组");
+        assert.equal(persistentSourceLayer.visible, false, "其他火焰组继续由场景深度绘制");
+        const retriedDraws = collectDioramaWorldFireDraws(view, renderer, cam, false);
+        assert.ok(retriedDraws.some(({ owner }) => owner === retryableManual.owner), "局部回退后下一帧会重试深度绘制");
+        assert.equal(retryableRaised.owner.worldFire, true);
+
+        manualSprites[0].texture = null;
+        assert.equal(collectDioramaWorldFireDraws(view, renderer, cam, false).length, 1);
+        tickerListeners[0]();
+        assert.equal(manualContainer.visible, true, "未知贴图格式继续用 PIXI 投影");
+        restoreDioramaOverlayFire(view);
+        assert.equal(persistentSourceLayer.visible, true, "深度回退会恢复 PIXI 火焰本体层");
+        assert.equal(manualSourceLayer.visible, true);
+        assert.equal(persistentGlowFilter.knockout, false, "深度回退会恢复 FXMaster+ 原辉光滤镜输出");
+        assert.equal(manualGlowFilter.knockout, false);
+        assert.equal(persistentGlowFilter.innerStrength, 0.2);
+        assert.equal(manualGlowFilter.innerStrength, 0.1);
+        tickerListeners[0]();
+        assert.equal(persistentContainer.visible, true);
         cleanup();
+        assert.deepEqual(collectDioramaWorldFireDraws(view, renderer, cam, false), []);
     });
 
     function persistentEffectWrapper(sprite) {

@@ -2,6 +2,9 @@ import { buildBeveledBox } from "./box-geometry.mjs";
 import {
   CARVED_COFFIN_TOP_TEXTURE,
   colorToRgb,
+  HOUSE_WALL_TEXTURES,
+  isHouseShape,
+  MODULE_ID,
   TAVERN_WOOD_SIDE_TEXTURE
 } from "./props-data.mjs";
 
@@ -1147,9 +1150,130 @@ export function buildStoneCoffin(placement) {
   return new Float32Array(out);
 }
 
+const HOUSE_PROFILES = {
+  "plaster-house": { wall: [0.86, 0.75], eave: 0.65, roofDepth: 0.91, ridge: 1,
+    trim: "#514740", roofUv: [0.012, 0.068, 0.988, 0.93], ridgeV: 0.535 },
+  "timber-house": { wall: [0.84, 0.75], eave: 0.60, roofDepth: 0.96, ridge: 0.61,
+    trim: "#533827", roofUv: [0.012, 0.052, 0.988, 0.95], ridgeV: 0.533 },
+  "thatched-house": { wall: [0.85, 0.72], eave: 0.65, roofDepth: 0.89, ridge: 1,
+    trim: "#725137", roofUv: [0.014, 0.105, 0.986, 0.89], ridgeV: 0.553 },
+  "vermillion-manor": { wall: [0.84, 0.76], eave: 0.62, roofDepth: 0.94, ridge: 0.63,
+    trim: "#473536", roofUv: [0.024, 0.028, 0.976, 0.972], ridgeV: 0.519 },
+  "jade-pavilion": { wall: [0.825, 0.805], eave: 0.72, roofDepth: 0.97, ridge: 0.44,
+    trim: "#3f5046", roofUv: [0.024, 0.028, 0.976, 0.972], ridgeV: 0.511, floorBand: 0.447 }
+};
+
+/** 返回房屋屋檐矩形相对拟合模型宽深的比例，供拾取回退沿用实际屋顶边界。 */
+export function getHouseRoofExtents(shape) {
+  const profile = HOUSE_PROFILES[shape];
+  return profile ? [0.49, profile.roofDepth / 2] : null;
+}
+// 从 -Z 开始，沿背、右、正、左依次取图集的四个象限，留出纹理采样余量。
+const HOUSE_WALL_UVS = [
+  [0.504, 0.506, 0.996, 0.995], [0.504, 0.005, 0.996, 0.495],
+  [0.004, 0.506, 0.496, 0.995], [0.004, 0.005, 0.496, 0.495]
+];
+const HOUSE_WALL_SHADES = [0.82, 0.89, 1, 0.94];
+
+function houseRing(x, z, y) {
+  return [[-x, -z], [x, -z], [x, z], [-x, z]].map((point) => ({ point, y }));
+}
+
+/** 生成固定于图块的四面墙和带折坡的屋顶；瓦线沿屋顶水平投影取样。 */
+function buildHouse(placement) {
+  const { appearance, width, depth, height, baseY } = placement;
+  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
+  const { out, vertex } = createBuilder(placement);
+  const profile = HOUSE_PROFILES[appearance.shape];
+  const roofColor = colorToRgb(appearance.topColor), wallColor = colorToRgb(appearance.sideColor);
+  const trimColor = colorToRgb(profile.trim);
+  const wallX = width * profile.wall[0] / 2, wallZ = depth * profile.wall[1] / 2;
+  const roofX = width * 0.49, roofZ = depth * profile.roofDepth / 2;
+  const ridgeY = baseY + height, eaveY = baseY + height * profile.eave;
+  const shoulderY = eaveY + (ridgeY - eaveY) * 0.39;
+  const thickness = height * 0.041, wallY = eaveY - thickness;
+  const wallBase = houseRing(wallX, wallZ, baseY), wallTop = houseRing(wallX, wallZ, wallY);
+  const usesAtlas = Object.values(HOUSE_WALL_TEXTURES).includes(appearance.sideTexture);
+  const faceUv = usesAtlas ? HOUSE_WALL_UVS : [FULL_UV, FULL_UV, FULL_UV, FULL_UV];
+  for (const [face, light] of HOUSE_WALL_SHADES.entries()) {
+    const next = (face + 1) % 4;
+    addVerticalFace(vertex, wallBase[next], wallBase[face], wallTop[face], wallTop[next],
+      shade(wallColor, light), 1, light, faceUv[face]);
+  }
+  if (profile.floorBand) {
+    // 腰檐和两层墙面图集的分界对齐，给楼阁的层间木梁留出真实出挑。
+    const bandY = baseY + (wallY - baseY) * profile.floorBand;
+    addCuboid(vertex, {
+      width: wallX * 2 + width * 0.085, depth: wallZ * 2 + depth * 0.085,
+      bottomY: bandY - height * 0.017, topY: bandY + height * 0.012,
+      topColor: shade(trimColor, 1.1), sideColor: shade(trimColor, 0.8), topSurface: 2, sideSurface: 2
+    });
+  }
+
+  const hipped = profile.ridge < 1;
+  const eave = houseRing(roofX, roofZ, eaveY);
+  const shoulder = houseRing(roofX * (0.48 + 0.52 * profile.ridge), roofZ * 0.48, shoulderY);
+  const ridge = houseRing(roofX * profile.ridge, 0, ridgeY);
+  const builtInRoof = appearance.topTexture === `modules/${MODULE_ID}/resource/presets/${appearance.shape}-top-view.png`;
+  const [u0, v0, u1, v1] = builtInRoof ? profile.roofUv : FULL_UV;
+  const centerV = builtInRoof ? profile.ridgeV : 0.5;
+  const roofUv = ({ point: [x, z] }) => [
+    u0 + (x / roofX + 1) * 0.5 * (u1 - u0),
+    centerV - z / roofZ * (z > 0 ? centerV - v0 : v1 - centerV)
+  ];
+  const roofTriangle = (a, b, c, light) => {
+    // 沿用带方向明暗的顶面贴图通道，屋坡不随镜头更换。
+    triangle(vertex, a, b, c, shade(roofColor, light), roofUv(a), roofUv(b), roofUv(c), 5, light);
+  };
+  const trimEdge = (a, b, light) => {
+    const lower = (p) => ({ point: p.point, y: p.y - thickness });
+    addVerticalFace(vertex, lower(a), lower(b), b, a, shade(trimColor, light), 2, 1, FULL_UV);
+  };
+  for (const [face, light] of [0.86, 0.91, 1, 0.94].entries()) {
+    const next = (face + 1) % 4;
+    trimEdge(eave[face], eave[next], light);
+    if (!hipped && face % 2 === 1) continue;
+    roofTriangle(eave[face], eave[next], shoulder[next], light);
+    roofTriangle(eave[face], shoulder[next], shoulder[face], light);
+    roofTriangle(shoulder[face], shoulder[next], ridge[next], light * 0.98);
+    if (face % 2 === 0) roofTriangle(shoulder[face], ridge[next], ridge[face], light * 0.98);
+  }
+  const uv = [0, 0];
+  const soffit = houseRing(roofX, roofZ, wallY);
+  triangle(vertex, soffit[0], soffit[1], soffit[2], shade(trimColor, 0.69), uv, uv, uv, 2);
+  triangle(vertex, soffit[0], soffit[2], soffit[3], shade(trimColor, 0.69), uv, uv, uv, 2);
+
+  if (!hipped) {
+    // 山墙沿两道屋坡收口，檐板外伸，侧视仍可看到墙与屋顶之间的层次。
+    const shoulderZ = roofZ * 0.48;
+    const endY = eaveY + (shoulderY - eaveY) * (roofZ - wallZ) / (roofZ - shoulderZ) - thickness;
+    const gableOutline = [[-wallZ, wallY], [-wallZ, endY], [-shoulderZ, shoulderY - thickness],
+      [0, ridgeY - thickness], [shoulderZ, shoulderY - thickness], [wallZ, endY], [wallZ, wallY]];
+    for (const [side, corners] of [[1, [1, 2]], [-1, [0, 3]]]) {
+      const [a, b] = corners;
+      trimEdge(eave[a], shoulder[a], 0.89);
+      trimEdge(shoulder[a], ridge[a], 0.89);
+      trimEdge(ridge[b], shoulder[b], 0.89);
+      trimEdge(shoulder[b], eave[b], 0.89);
+      const center = { point: [side * wallX, 0], y: wallY };
+      const points = gableOutline.map(([z, y]) => ({ point: [side * wallX, z], y }));
+      const gableUv = ({ point: [, z], y }) => [
+        0.57 + (z / wallZ + 1) * 0.025,
+        0.28 + (y - wallY) / (ridgeY - wallY) * 0.14
+      ];
+      for (let i = 0; i < points.length - 1; i++) {
+        triangle(vertex, center, points[i], points[i + 1], shade(wallColor, 0.75),
+          gableUv(center), gableUv(points[i]), gableUv(points[i + 1]), usesAtlas ? 1 : 2, 0.74);
+      }
+    }
+  }
+  return new Float32Array(out);
+}
+
 /** 根据预设形状生成 Rutz 绘制所需的统一顶点格式。 */
 export function buildPropGeometry(placement) {
   const fitted = fitPlacementToModel(placement);
+  if (isHouseShape(fitted.appearance.shape)) return buildHouse(fitted);
   switch (fitted.appearance.shape) {
     case "sealed-jar": return buildSealedJar(fitted);
     case "stone-coffin": return buildStoneCoffin(fitted);

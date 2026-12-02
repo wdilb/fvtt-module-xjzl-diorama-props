@@ -180,6 +180,41 @@ test("酒坛拾取按圆形实体轮廓命中，不包含格子角落", () => {
   assert.ok(Math.abs(intersectPlacementRay([3, 0.5, 3], [-1, 0, 0], placement) - 0.6) < 1e-9);
 });
 
+test("旧房屋图块保留旋转并拾取实体墙面和屋顶，镜头变化不影响网格落点", () => {
+  const { globals, renderer, tile, view } = makePlacementContext();
+  Object.assign(tile, { x: 500, y: 500, width: 400, height: 300, rotation: 90, elevation: 0 });
+  Object.assign(tile.flags[MODULE_ID], {
+    shape: "illustrated-house", modelAspectRatio: 4 / 3, height: 2,
+    sideTexture: `modules/${MODULE_ID}/resource/materials/plaster-house-facade.png`
+  });
+  renderer.cam = { pitch: 35, yaw: 13 };
+  withGlobals(globals, () => {
+    const [house] = collectPlacements(renderer, view);
+    assert.equal(house.rotation, 90);
+    assert.equal(house.appearance.shape, "plaster-house");
+    assert.match(house.appearance.sideTexture, /plaster-house-walls\.png$/);
+    assert.equal(tile.flags[MODULE_ID].shape, "illustrated-house");
+    assert.equal(placementContainsPoint(house, house.x, house.z + house.width * 0.495), false,
+      "地面拾取应排除白墙瓦房实际屋檐外的 Tile 角落");
+    assert.equal(placementContainsPoint(house, house.x, house.z + house.width * 0.485), true);
+    assert.equal(intersectPlacementRay([house.x, 4, house.z + house.width * 0.495], [0, -1, 0], house), Infinity);
+    assert.ok(Math.abs(intersectPlacementRay([5, 0.6, 8], [0, 0, -1], house) - 1.28) < 1e-5);
+    assert.equal(intersectPlacementRay([2, 0.6, 5], [1, 0, 0], house), 1.875);
+    assert.equal(intersectPlacementRay([5, 4, 5], [0, -1, 0], house), 2);
+    assert.equal(intersectPlacementRay([3.85, 1.94, 8], [0, 0, -1], house), Infinity);
+    assert.equal(intersectPlacementRay([3.6, 4, 6.6], [0, -1, 0], house), Infinity);
+
+    renderer.cam = { pitch: 89, yaw: 173 };
+    assert.deepEqual(collectPlacements(renderer, view), [house]);
+
+    tile.flags[MODULE_ID].topTexture = `modules/${MODULE_ID}/resource/presets/timber-house-top-view.png`;
+    tile.flags[MODULE_ID].sideTexture = "worlds/example/custom-walls.png";
+    const [custom] = collectPlacements(renderer, view);
+    assert.equal(custom.appearance.shape, "timber-house");
+    assert.equal(custom.appearance.sideTexture, "worlds/example/custom-walls.png");
+  });
+});
+
 test("Rutz _tileAt 按酒坛实体范围过滤地面格子回退", () => {
   const { globals, renderer, tile, view } = makePlacementContext();
   tile.x = 250;
