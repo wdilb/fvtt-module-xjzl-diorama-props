@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { applyAppearanceToTileTargets, BUILTIN_PRESETS, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
-import { DEFAULT_APPEARANCE, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
+import { DEFAULT_APPEARANCE, disableTile, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
 
 async function withGlobalsAsync(values, callback) {
   const keys = Object.keys(values);
@@ -101,6 +101,72 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
     assert.ok(image.readUInt32BE(16) >= 512 && image.readUInt32BE(20) >= 512);
     if (requiresAlpha) assert.equal(image[25], 6, "2D 顶视图必须包含 RGBA 透明通道");
   }
+});
+
+test("Rutz 3.0 第一阶段不改写旧道具的 Tile 表单、flags 或世界预设", async () => {
+  const hookMap = new Map();
+  const notices = [];
+  let tileWrites = 0;
+  const oldAppearance = { version: 1, enabled: true, shape: "wooden-square-table", height: 0.78 };
+  const tile = {
+    documentName: "Tile",
+    id: "old-prop",
+    flags: {
+      [MODULE_ID]: oldAppearance,
+      [RUTZ_MODULE_ID]: { show: "2d", tileMode: "center" }
+    },
+    async update() { tileWrites++; }
+  };
+  let domMutations = 0;
+  class FakeElement {
+    constructor() {
+      this.classList = { add() { domMutations++; } };
+      this.style = {};
+    }
+  }
+  class TileConfig {
+    constructor() { this.document = tile; this.element = new FakeElement(); }
+  }
+
+  await withGlobalsAsync({
+    game: {
+      user: { isGM: true },
+      modules: { get: id => id === RUTZ_MODULE_ID ? { active: true, version: "3.0.0" } : null },
+      settings: { settings: new Map() }
+    },
+    Hooks: {
+      on(name, callback) {
+        if (!hookMap.has(name)) hookMap.set(name, []);
+        hookMap.get(name).push(callback);
+      },
+      once(name, callback) {
+        if (!hookMap.has(name)) hookMap.set(name, []);
+        hookMap.get(name).push(callback);
+      }
+    },
+    HTMLElement: FakeElement,
+    requestAnimationFrame: () => { throw new Error("3.0 道具配置不应安排表单改写"); },
+    ui: { notifications: { error: message => notices.push(message), warn: message => notices.push(message) } }
+  }, async () => {
+    installPropBrowser();
+    const config = new TileConfig();
+    for (const callback of hookMap.get("renderTileConfig") ?? []) callback(config, config.element);
+    assert.equal(domMutations, 0, "3.0 下现有道具使用原生 TileConfig");
+
+    const updateData = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "model" };
+    for (const callback of hookMap.get("preUpdateTile") ?? []) callback(tile, updateData);
+    assert.deepEqual(updateData, { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "model" });
+    assert.equal(await disableTile(tile), false, "阶段一停用 API 应失败返回且不移除旧 flags");
+    await assert.rejects(applyAppearanceToTileTargets({ targets: [tile], appearance: oldAppearance, enabled: false }), /原图块设置未修改/);
+    assert.equal(openPropBrowser({ root: { isConnected: true } }), false, "3.0 下不打开原创道具编辑器");
+
+    assert.equal(tileWrites, 0);
+    assert.deepEqual(tile.flags, {
+      [MODULE_ID]: oldAppearance,
+      [RUTZ_MODULE_ID]: { show: "2d", tileMode: "center" }
+    }, "原有外观 flags 和 Rutz 显示配置应保持原样");
+    assert.ok(notices.length > 0);
+  });
 });
 
 test("房屋预设使用四象限墙面图集和透明预览，顶视图与模型比例一致", () => {

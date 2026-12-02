@@ -2,13 +2,15 @@
 
 为 Rutz 的 2.5D 战术视图添加立体道具、侠界之旅战术适配和 FXMaster 效果支持。
 
+> 当前是 [Rutz 3.0 迁移](docs/rutz-diorama-3-migration-plan.md)的第一阶段开发构建。原创道具渲染与编辑暂未开放，现有图块交由 Rutz 原生显示，保留已有道具数据。
+
 ## 安装与升级
 
-- **基础要求。** 使用 Foundry VTT V14 和方格场景，在世界中启用 Rutz’s Tactics View（`rutz-diorama`）**2.8.1** 与本模组。
+- **基础要求。** 使用 Foundry VTT V14 和方格场景，在世界中启用 Rutz’s Tactics View（`rutz-diorama`）**3.0.0** 与本模组。
 - **侠界之旅战术适配。** 系统需为 **2.0.9 或更高版本**，并提供客户端视图接口 `game.xjzl.api.viewAdapter` v1。公开发布的 2.0.9 安装包早于接口提交 `8861fbd`，请使用包含该提交的系统构建。[侠界之旅系统仓库](https://github.com/wdilb/fvtt-system-xjzl-system) · [Foundry 系统安装清单](https://raw.githubusercontent.com/wdilb/fvtt-system-xjzl-system/master/system.json)
 - **可选增强。** 启用 FXMaster 可增强天气、滤镜、粒子和区域遮罩。同时启用 FXMaster+ 可接入它的扩展效果。
 
-升级侠界之旅适配时，请同时更新系统和模组，再由 GM 和玩家刷新客户端。立体道具和 FXMaster 通用增强也可用于其他系统。
+升级侠界之旅适配时，请同时更新系统和模组，再由 GM 和玩家刷新客户端。FXMaster 增强也可用于其他系统。
 
 ## 2.5D 战术视图
 
@@ -23,7 +25,7 @@
 | 2.5D 绝招镜头反冲 | 停止 2.5D 战场和演出画布的反冲，演出继续播放。 |
 | 2.5D FXMaster 兼容增强 | 恢复 Rutz 原有天气显示。 |
 
-## 立体道具
+## 立体道具（Rutz 2.8.1 发布版）
 
 GM 打开战术视图，点击浮动工具栏的堆叠木箱图标进入「立体道具」。
 

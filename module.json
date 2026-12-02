@@ -23,8 +23,8 @@
         "id": "rutz-diorama",
         "type": "module",
         "compatibility": {
-          "minimum": "2.8.1",
-          "maximum": "2.8.1"
+          "minimum": "3.0.0",
+          "maximum": "3.0.0"
         }
       }
     ],

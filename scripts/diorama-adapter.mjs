@@ -8,7 +8,7 @@ import {
 } from "./prop-geometry.mjs";
 import { checkRutzCompatibility, isHouseShape, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
 import { openPropBrowser } from "./prop-browser.mjs";
-import { collectDioramaWorldFireDraws, restoreDioramaOverlayFire } from "./diorama-fxmaster-compat.mjs";
+import { visionMode } from "./diorama-view-state.mjs";
 
 const VERTEX_STRIDE = 11 * Float32Array.BYTES_PER_ELEMENT;
 const MAX_CANOPY_OPENINGS = 32;
@@ -296,36 +296,6 @@ function rockSupportOffsets(renderer, rock, ground) {
     const dz = localX * width * sin + localZ * depth * cos;
     const sampled = renderer.topAt(x + dx, z + dz);
     return Number.isFinite(sampled) ? sampled - ground : 0;
-  });
-}
-
-function rutzSeesAll() {
-  if (!game.user?.isGM) return false;
-  const rutzSettings = game.settings?.settings;
-  if (rutzSettings?.has?.(`${RUTZ_MODULE_ID}.gmSeeAll`) && game.settings.get(RUTZ_MODULE_ID, "gmSeeAll")) return true;
-
-  const controls = ui.controls?.controls;
-  const groups = Array.isArray(controls) ? controls : Object.values(controls ?? {});
-  for (const group of groups) {
-    const tools = Array.isArray(group?.tools) ? group.tools : Object.values(group?.tools ?? {});
-    if (tools.some((tool) => tool?.toggle && /gm.?vision/i.test(`${tool.name ?? ""} ${tool.title ?? ""}`) && tool.active)) return true;
-  }
-
-  const gmVisionSetting = "gm-vision.active";
-  if (game.modules?.get?.("gm-vision")?.active && rutzSettings?.has?.(gmVisionSetting)) {
-    return Boolean(game.settings.get("gm-vision", "active"));
-  }
-  return false;
-}
-
-/** 与 Rutz sightmap 使用相同条件，判断当前是否存在可绘制的 Token 视野源。 */
-function hasVisionSource() {
-  const sources = canvas?.effects?.visionSources;
-  const list = typeof sources?.values === "function" ? [...sources.values()] : Array.isArray(sources) ? sources : [];
-  return list.some((source) => {
-    const shape = source?.los ?? source?.shape;
-    const points = Array.isArray(shape) ? shape : shape?.points;
-    return source?.active !== false && points?.length >= 6;
   });
 }
 
@@ -924,17 +894,6 @@ function materialTexture(state, path, sceneId) {
   return null;
 }
 
-/** 决定是否采样 Rutz 视野图；玩家在图未就绪时等待，GM 无有效视野源时遵循原生全可见。 */
-export function visionMode(renderer) {
-  if (globalThis.canvas?.visibility?.tokenVision === false) return { active: false, waitForSource: false };
-  if (renderer.opts?.visionStyle === "off" || renderer.visPaused) return { active: false, waitForSource: false };
-  const active = typeof renderer._visActive === "function" ? renderer._visActive() : Boolean(renderer.visOn && !renderer.visPaused);
-  if (active) return { active: true, waitForSource: false };
-  const seesAll = rutzSeesAll();
-  const gmWithoutVisionSource = game.user?.isGM && !hasVisionSource();
-  return { active: false, waitForSource: !(seesAll || gmWithoutVisionSource) };
-}
-
 function preparePropFrame(renderer, view) {
   const vision = visionMode(renderer);
   const deferred = Boolean(view.paused || vision.waitForSource || (vision.active && !renderer.visTex));
@@ -1111,75 +1070,6 @@ function drawPlacements(state, renderer, cam, view) {
   drawPropPass(state, renderer, cam?.vp, frame, { receiveShadow });
 }
 
-/** 用 Rutz 的特效着色器绘制火焰，沿用当前场景深度而不写入新的深度。 */
-function drawWorldFire(renderer, cam, view, flat, deferred) {
-  const { gl, pFx, quadVao } = renderer;
-  if (!pFx?.p || !quadVao || !cam?.vp || typeof renderer._fxTexFor !== "function"
-    || typeof renderer._fxBlend !== "function" || typeof renderer.visAt !== "function") return;
-
-  let saved = null;
-  try {
-    const draws = collectDioramaWorldFireDraws(view, renderer, cam, flat, deferred);
-    if (!draws.length) return;
-    saved = snapshotDrawState(gl, [0]);
-    gl.activeTexture(gl.TEXTURE0);
-    const atlases = new Map();
-    const failedRecords = new Set();
-    let uploadFailed = false;
-    let uploadError = null;
-    for (const { source, owner } of draws) {
-      if (!atlases.has(source)) {
-        try {
-          atlases.set(source, renderer._fxTexFor(source, false));
-        } catch (error) {
-          atlases.set(source, null);
-          uploadError ??= error;
-        }
-      }
-      if (!atlases.get(source)?.tex) {
-        uploadFailed = true;
-        failedRecords.add(owner);
-      }
-    }
-    if (failedRecords.size) restoreDioramaOverlayFire(view, failedRecords);
-    if (uploadFailed) warnOnce("world-fire-texture", "个别火焰图集上传失败，该效果本帧回退至 FXMaster 覆盖层。", uploadError);
-    const fireDraws = draws.filter(({ owner }) => owner?.worldFire);
-    if (!fireDraws.length) return;
-
-    gl.useProgram(pFx.p);
-    gl.bindVertexArray(quadVao);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(false);
-    gl.disable(gl.CULL_FACE);
-    renderer._fxBlend(false);
-    const u = pFx.u;
-    gl.uniformMatrix4fv(u.u_vp, false, cam.vp);
-    gl.uniform1i(u.u_fx, 0);
-    let boundTexture;
-    for (const { source, owner, p0, ax, ay, uv, tint, alpha } of fireDraws) {
-      if (!owner.worldFire) continue;
-      const tex = atlases.get(source).tex;
-      if (tex !== boundTexture) {
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        boundTexture = tex;
-      }
-      gl.uniform3fv(u.u_p0, p0);
-      gl.uniform3fv(u.u_ax, ax);
-      gl.uniform3fv(u.u_ay, ay);
-      gl.uniform4fv(u.u_uv, uv);
-      gl.uniform4f(u.u_tint, tint[0], tint[1], tint[2], alpha);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      // 与 Rutz 的动画纹理共用空闲场景刷新节奏，有实际绘制时才保持动画。
-      renderer._animFrame = renderer.frameNo;
-    }
-  } catch (error) {
-    restoreDioramaOverlayFire(view);
-    warnOnce("world-fire-draw", "火焰深度绘制失败，已回退 FXMaster 覆盖层。", error);
-  } finally {
-    if (saved) restoreDrawState(gl, saved);
-  }
-}
-
 /** 在 Rutz 判定阴影缓存之前同步道具变换；视野图的更新仍由 Rutz 自身使缓存失效。 */
 function syncShadowCasters(renderer, state, placements) {
   const casters = placements.filter((placement) => placement.alpha >= 0.6);
@@ -1328,11 +1218,7 @@ export function installDioramaAdapter(view) {
         requestDioramaFrame(canvas?.scene?.id);
       }
     }
-    // 斜视时读取立牌深度，俯视时在角色图标之前把火焰贴地绘制。
-    const flat = this.cam?.pitch >= 80;
-    if (upper && !flat) drawWorldFire(this, cam, view, false, state.frame?.deferred);
     const result = state.originalDraw.call(this, list, cam, upper, env, ...rest);
-    if (!upper && flat) drawWorldFire(this, cam, view, true, state.frame?.deferred);
     return result;
   };
   const destroyWrapper = function xjzlDioramaPropsDestroy(...args) {
@@ -1358,6 +1244,7 @@ export function installDioramaAdapter(view) {
 
 /** 通知 Rutz 的空闲帧循环：Tile 几何或显示属性已更新。 */
 export function requestDioramaFrame(sceneId) {
+  if (!checkRutzCompatibility().compatible) return;
   const view = game.modules?.get?.(RUTZ_MODULE_ID)?.api?.view;
   if (!view?.renderer || canvas?.scene?.id !== sceneId) return;
   if (Number.isFinite(view.renderer.version)) view.renderer.version++;

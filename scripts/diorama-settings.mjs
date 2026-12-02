@@ -1,4 +1,5 @@
-import { checkRutzCompatibility, MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
+import { MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
+import { isRutz3Compatible } from "./diorama-view-state.mjs";
 
 const FEATURE_SETTINGS = Object.freeze({
   dioramaHitEffects: {
@@ -92,13 +93,14 @@ function registeredValue(namespace, key) {
 function resolveFxMasterPreference() {
   const nextKey = fullKey(MODULE_ID, "dioramaFxMasterBridge");
   const nextStored = storedClientValue(nextKey);
-  if (typeof nextStored === "boolean") return nextStored;
+  if (typeof nextStored === "boolean") return { value: nextStored, shouldPersist: false };
 
   const legacyKey = fullKey("xjzl-system", "dioramaFxMasterBridge");
   const legacyStored = storedClientValue(legacyKey);
-  if (typeof legacyStored === "boolean") return legacyStored;
+  if (typeof legacyStored === "boolean") return { value: legacyStored, shouldPersist: true };
   const legacyRegistered = registeredValue("xjzl-system", "dioramaFxMasterBridge");
-  return typeof legacyRegistered === "boolean" ? legacyRegistered : true;
+  if (typeof legacyRegistered === "boolean") return { value: legacyRegistered, shouldPersist: true };
+  return { value: true, shouldPersist: false };
 }
 
 function parentSettingEnabled(parentKey) {
@@ -164,24 +166,26 @@ function registerSetting(key, descriptor, { show = true, config = true, defaultV
 export function registerDioramaSettings({ systemHandoff = false, onFxMasterChange = null } = {}) {
   fxMasterCallback = onFxMasterChange;
   const game = globalThis.game;
-  const rutzActive = checkRutzCompatibility(game?.modules?.get?.(RUTZ_MODULE_ID)).compatible;
+  const rutz3Active = isRutz3Compatible(game?.modules?.get?.(RUTZ_MODULE_ID));
   const fxMasterActive = Boolean(game?.modules?.get?.("fxmaster")?.active);
   const newSystem = systemHandoff && game?.system?.id === "xjzl-system";
 
   for (const key of ["dioramaHitEffects", "dioramaAuraParticles", "dioramaUltimateRecoil"]) {
     const descriptor = FEATURE_SETTINGS[key];
-    const parentEnabled = newSystem && rutzActive && parentSettingEnabled(descriptor.parent);
-    registerSetting(key, descriptor, { show: newSystem && rutzActive, config: parentEnabled, defaultValue: true });
+    const parentEnabled = newSystem && rutz3Active && parentSettingEnabled(descriptor.parent);
+    registerSetting(key, descriptor, { show: newSystem && rutz3Active, config: parentEnabled, defaultValue: true });
   }
 
-  if (!rutzActive || !fxMasterActive) return false;
+  if (!rutz3Active || !fxMasterActive) return false;
   const key = "dioramaFxMasterBridge";
   const hadStoredValue = typeof storedClientValue(fullKey(MODULE_ID, key)) === "boolean";
-  const migrated = hadStoredValue ? storedClientValue(fullKey(MODULE_ID, key)) : resolveFxMasterPreference();
-  registerSetting(key, FEATURE_SETTINGS[key], { show: true, defaultValue: migrated });
-  if (!hadStoredValue) {
-    Promise.resolve().then(() => game.settings.set(MODULE_ID, key, migrated)).catch(error => {
-      stateFor(game.settings).overrides.set(key, migrated);
+  const preference = hadStoredValue
+    ? { value: storedClientValue(fullKey(MODULE_ID, key)), shouldPersist: false }
+    : resolveFxMasterPreference();
+  registerSetting(key, FEATURE_SETTINGS[key], { show: true, defaultValue: preference.value });
+  if (!hadStoredValue && preference.shouldPersist) {
+    Promise.resolve().then(() => game.settings.set(MODULE_ID, key, preference.value)).catch(error => {
+      stateFor(game.settings).overrides.set(key, preference.value);
       console.warn(`${MODULE_ID} | 持久化 FXMaster 设置迁移失败；本次会话仍使用已解析值，下次启动会重试。`, error);
     });
   }

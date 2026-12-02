@@ -6,7 +6,7 @@ function withGame(settings, fn) {
   const previous = globalThis.game;
   globalThis.game = {
     system: { id: "xjzl-system" },
-    modules: { get: id => ({ active: id === "rutz-diorama" || id === "fxmaster", version: id === "rutz-diorama" ? "2.8.1" : undefined }) },
+    modules: { get: id => ({ active: id === "rutz-diorama" || id === "fxmaster", version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
     settings
   };
   try {
@@ -22,6 +22,7 @@ function createSettings({ nextValue, legacyValue, legacyRegistered = false, fail
   const definitions = new Map();
   const values = new Map();
   const settingMap = new Map();
+  const writes = [];
   const store = (key, value) => client.set(key, v14Storage ? JSON.stringify(value) : { value });
   if (nextValue !== undefined) store("xjzl-diorama-props.dioramaFxMasterBridge", nextValue);
   if (legacyValue !== undefined) store("xjzl-system.dioramaFxMasterBridge", legacyValue);
@@ -53,13 +54,14 @@ function createSettings({ nextValue, legacyValue, legacyRegistered = false, fail
     async set(namespace, key, value) {
       if (failWrite) throw new Error("storage write rejected");
       const full = `${namespace}.${key}`;
+      writes.push(full);
       values.set(full, value);
       if (v14Storage) client.set(full, JSON.stringify(value));
       definitions.get(full)?.onChange?.(value);
       return value;
     }
   };
-  return { settings, definitions, values, client };
+  return { settings, definitions, values, client, writes };
 }
 
 test("四项兼容设置默认开启，前三项受系统开关显示条件约束", () => {
@@ -81,12 +83,13 @@ test("四项兼容设置默认开启，前三项受系统开关显示条件约�
   });
 });
 
-test("FXMaster 设置优先新键，并迁移旧 false、true、缺失和非法值", async () => {
+test("FXMaster 设置优先新键，只持久化真实旧值迁移", async () => {
   const cases = [
     { name: "新键优先", nextValue: false, legacyValue: true, expected: false },
     { name: "旧 false", legacyValue: false, expected: false },
     { name: "旧 true", legacyValue: true, expected: true },
     { name: "旧值缺失", expected: true },
+    { name: "旧设置只有默认值", legacyRegistered: true, expected: true },
     { name: "旧值非法", legacyValue: "invalid", expected: true },
     { name: "旧注册值", legacyValue: false, legacyRegistered: true, expected: false }
   ];
@@ -98,6 +101,8 @@ test("FXMaster 设置优先新键，并迁移旧 false、true、缺失和非法�
     });
     await new Promise(resolve => queueMicrotask(resolve));
     assert.equal(state.values.get("xjzl-diorama-props.dioramaFxMasterBridge"), scenario.expected, scenario.name);
+    const shouldMigrate = scenario.nextValue === undefined && typeof scenario.legacyValue === "boolean";
+    assert.equal(state.writes.length, shouldMigrate ? 1 : 0, `${scenario.name} 的持久化次数`);
     withGame(state.settings, () => assert.equal(getDioramaSetting("dioramaFxMasterBridge"), scenario.expected));
   }
 });

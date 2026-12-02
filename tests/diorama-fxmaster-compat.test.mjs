@@ -85,7 +85,7 @@ test("未激活 fxmaster 或客户端开关关闭时零侵入并跳过桥接安�
     const settings = new Map([ ["xjzl-system.dioramaFxMasterBridge", {}] ]);
     withGlobals({
         game: {
-            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "2.8.1" : undefined }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
             settings: {
                 settings,
                 get: (_ns, k) => (k === "dioramaFxMasterBridge" ? false : true),
@@ -647,7 +647,7 @@ test("WeatherOverlay 多粒子补丁与 PIXI 滤镜/粒子桥接生命周期及�
             game: {
                 user: { getFlag: () => [] },
                 modules: { get: id => id === "rutz-diorama"
-                    ? { active: true, version: "2.8.1", api: { isOpen: true, view } }
+                    ? { active: true, version: "3.0.0", api: { isOpen: true, view } }
                     : { active: true } },
                 settings: {
                     settings: new Map([["xjzl-diorama-props.dioramaFxMasterBridge", {}]]),
@@ -1096,7 +1096,7 @@ test("fireparticles 与仿射平面粒子在 2.5D 下保持场景尺寸、贴合
         },
         game: {
             user: { getFlag: () => [] },
-            modules: { get: () => ({ active: true }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
             settings: { settings: new Map(), get: () => true }
         },
         canvas: {
@@ -1405,7 +1405,7 @@ test("fireparticles 隔离场景灯光副作用并按实例透传 regionId/behav
         },
         game: {
             user: { isGM: true, getFlag: () => [] },
-            modules: { get: () => ({ active: true }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
             settings: { settings: new Map(), get: () => true }
         },
         canvas: { scene, dimensions: { size: 100, sceneX: 0, sceneY: 0, sceneWidth: 400, sceneHeight: 400 } },
@@ -1569,7 +1569,7 @@ test("clientSettingChanged 关闭天气/Token 门控重算、绝招反冲画布�
             modules: {
                 get: id => ({
                     active: true,
-                    version: id === "rutz-diorama" ? "2.8.1" : undefined,
+                    version: id === "rutz-diorama" ? "3.0.0" : undefined,
                     api: id === "rutz-diorama" ? { isOpen: true, view } : undefined
                 })
             },
@@ -1718,7 +1718,7 @@ test("PIXI 初始化失败时降级并保留 Rutz 原生 look/lightning 与 CSS 
             },
             game: {
                 user: { getFlag: () => [] },
-                modules: { get: () => ({ active: true }) },
+                modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
                 settings: {
                     settings: new Map([["fxmaster.disableAll", {}], ["rutz-diorama.weather", {}]]),
                     get: (_ns, k) => (k === "disableAll" ? disableAll : true)
@@ -1914,7 +1914,7 @@ test("fxmaster.disableAll 通过 createSetting/updateSetting 同步并支持区�
         },
         game: {
             user: { getFlag: () => [] },
-            modules: { get: () => ({ active: true }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
             settings: {
                 settings: new Map([["fxmaster.disableAll", {}], ["rutz-diorama.weather", {}], ["xjzl-system.dioramaFxMasterBridge", {}]]),
                 get: (_ns, k) => (k === "disableAll" ? disableAll : true)

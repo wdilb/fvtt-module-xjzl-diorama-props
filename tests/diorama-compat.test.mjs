@@ -50,7 +50,7 @@ function withGlobals(overrides, fn) {
 function withActiveDioramaView(view, fn) {
     return withGlobals({
         canvas: { ready: true, scene: { id: "scene-test", regions: [] } },
-        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null } }
+        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null } }
     }, fn);
 }
 
@@ -101,7 +101,7 @@ test("入口先于 Rutz active 标记运行时 ready 会重新接入视图接口
         },
         invoke: () => ({ status: "unhandled" })
     };
-    const rutzModule = { active: false, version: "2.8.1" };
+    const rutzModule = { active: false, version: "3.0.0" };
     const compat = await import("../scripts/diorama-compat.mjs?late-active-test");
 
     await withGlobalsAsync({
@@ -144,11 +144,21 @@ test("2.5D 只有当前 Rutz 场景与楼层地图就绪时才接管视图", () 
     const view = { paused: false, _historyKey: "scene-old|" };
     withGlobals({
         canvas: { ready: true, scene: { id: "scene-current", levels: [{ id: "level-1" }, { id: "level-2" }] }, level: { id: "level-2" } },
-        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null } }
+        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null } }
     }, () => {
         assert.equal(isDioramaOpen(), false, "旧场景的异步地图不得接管拾取和投影");
         view._historyKey = "scene-current|level-2";
         assert.equal(isDioramaOpen(), true, "Rutz 完成当前楼层加载后应恢复接管");
+        canvas.level = { id: "level-1" };
+        assert.equal(isDioramaOpen(), false, "当前地图属于另一层时不能沿用旧楼层接管");
+        view._historyKey = "scene-current|level-1";
+        assert.equal(isDioramaOpen(), true, "Rutz 完成新楼层加载后应恢复接管");
+        canvas.scene = { id: "scene-next", levels: [{ id: "level-1" }, { id: "level-2" }] };
+        assert.equal(isDioramaOpen(), false, "切场景时不得沿用旧地图回调");
+        canvas.scene = { id: "scene-current", levels: [{ id: "level-1" }, { id: "level-2" }] };
+        canvas.level = { id: "level-2" };
+        view._historyKey = "scene-current|level-2";
+        assert.equal(isDioramaOpen(), true);
         view.paused = true;
         assert.equal(isDioramaOpen(), false, "暂停让位 2D 时不应接管视图");
         view.paused = false;
@@ -243,7 +253,7 @@ test("syncMovementPathPreviewResult 与 measureMovementPath 2.5D 预览同步", 
         CONST: { GRID_DIAGONALS: { EQUIDISTANT: 1, APPROXIMATE: 2 } },
         canvas: { ready: true, scene: { id: "scene-1", regions: [] }, grid: { diagonals: 1 } },
         game: {
-            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "2.8.1", api: apiState } : null) },
+            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: apiState } : null) },
             settings: { get: (_s, k) => k === "customDistanceRule" && distanceRule.enabled }
         }
     }, () => {
@@ -366,7 +376,7 @@ test("屏幕包围框、射线拾取、颜色规范化与飘字转发", () => {
 
     withGlobals({
         canvas: { ready: true, scene: { id: "scene-1", regions: [] } },
-        game: { modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view: mockView } } : null) } }
+        game: { modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view: mockView } } : null) } }
     }, () => {
         // 1. 射线拾取
         assert.equal(pickDioramaToken(300, 250, [tokenA, tokenB]), tokenA);
@@ -613,7 +623,7 @@ test("3D 立牌受击动作与剪影高亮：不偏移地面圆环、不污染�
         withGlobals({
             canvas: { ready: true, scene: { id: "scene-1", regions: [] } },
             game: {
-                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null) }
+                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) }
             }
         }, () => {
             assert.equal(renderer.needsFrame(), false);
@@ -702,7 +712,7 @@ test("setEffects 3D 竖立受击特效注入与状态过滤校验", () => {
             },
             game: {
                 user: { isGM: true },
-                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null) }
+                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) }
             }
         }, () => {
             // 1. 保留原有 Sequencer 特效且不污染输入数组（不再注入 mode: "area" 光环）
@@ -805,7 +815,7 @@ test("setHighlights 光环高亮保留清晰铺色与边缘墙过滤：重叠模
         },
         game: {
             user: { isGM: true },
-            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null) }
+            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) }
         }
     }, () => {
         // 1. 普通战术视图：纯光环格规范为 134（清晰铺色），重叠模板格保留 153，且仅移除纯光环锯齿墙边
@@ -987,7 +997,7 @@ test("_drawAreaEdges 3D 真气焰冠与上浮余烬：双层四 Pass 剔除、UV
             xjzl: { api: { viewAdapter: { version: 1, registerProvider() {}, data: {
                 getAuraVisual: () => ({ radius: 1, rPx: 150, tint: 0x40d0c0 })
             } } } },
-            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null) },
+            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) },
             settings: { get: (_ns, key) => (key === "auraParticles" ? particlesEnabled : false) }
         }
     }, () => {
@@ -1097,7 +1107,7 @@ test("Renderer 实例补丁兼容既有包装的两种安装顺序并支持暂�
         view.renderer = renderer;
         const globals = {
             canvas: { ready: true, scene: { id: "scene-1", regions: [] } },
-            game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null } }
+            game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null } }
         };
         withGlobals(globals, () => {
             assert.equal(installDioramaRendererFxPatch(renderer), true);
@@ -1192,33 +1202,34 @@ test("视图接口和 Rutz API 晚到时安装单套处理器，并在视图关�
         appendChild(element) { element.parentElement = this; },
         getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 })
     };
+    let layoutCalls = 0;
     class FakeView {
         _down(event) { this._drag = { button: event.button, hit: { type: "cell" }, box: false }; }
     }
     const view = new FakeView();
     Object.assign(view, {
-        paused: false, canvas: canvasElement, root, _historyKey: "scene-1|",
+        paused: false, canvas: canvasElement, root, _historyKey: "scene-old|",
         cfg: { onBoxSelect() {}, onCellClick() {}, onTokenClick() {}, weatherProvider: () => [] },
         weather: { set() {} },
         renderer: {
             cols: 10, rows: 10, cam: { pitch: 34 }, canvas: canvasElement,
             pick: () => ({ type: "cell", col: 1, row: 1 }),
-            _standeeLayout: () => [], _drawStandees() {}, setHighlights() {}, render() {},
+            _standeeLayout() { layoutCalls++; return []; }, _drawStandees() {}, setHighlights() {}, render() {},
             _drawAreaEdges() {}, needsFrame: () => false, setEffects() {}
         }
     });
     const originalRendererPick = view.renderer.pick;
     const originalRendererLayout = view.renderer._standeeLayout;
     const originalRendererRender = view.renderer.render;
-    const rutzModule = { active: true, version: "2.8.1", api: null };
+    const rutzModule = { active: true, version: "3.0.0", api: null };
     const settings = {
         settings: new Map(),
         storage: {
             get: scope => scope === "client" ? {
-                getItem: key => key === "xjzl-diorama-props.dioramaFxMasterBridge" ? "false" : null
+                getItem: key => key === "xjzl-diorama-props.dioramaFxMasterBridge" ? "true" : null
             } : null
         },
-        get: (_namespace, key) => key === "customDistanceRule" || key === "clickMove" ? true : false,
+        get: (_namespace, key) => key === "customDistanceRule" || key === "clickMove" || key === "dioramaFxMasterBridge" ? true : false,
         register(namespace, key, data) {
             registeredSettings.set(namespace + "." + key, data);
             this.settings.set(namespace + "." + key, data);
@@ -1250,14 +1261,37 @@ test("视图接口和 Rutz API 晚到时安装单套处理器，并在视图关�
         assert.notEqual(view._down, originalDown);
         assert.notEqual(view.renderer.pick, originalPick);
         assert.notEqual(view.renderer._standeeLayout, originalRendererLayout);
-        assert.equal(viewAdapter.isActive(), true);
+        assert.equal(viewAdapter.isActive(), false, "地图身份未匹配时不得提前宣告系统接管");
+        view._historyKey = "scene-1|";
+        view.renderer.render();
+        assert.equal(viewAdapter.isActive(), true, "首次匹配场景的有效渲染后应恢复系统接管");
+        assert.equal(view.renderer.render.name, "xjzlDioramaCapturedRender", "地图首帧后应恢复 FXMaster 捕获桥接");
         assert.equal(registeredSettings.size >= 3, true);
+        view.renderer._standeeLayout();
+        assert.equal(layoutCalls, 1, "首次接管只调用一层兼容包装");
 
         const compatRender = view.renderer.render;
         const fxMasterSetting = registeredSettings.get("xjzl-diorama-props.dioramaFxMasterBridge");
         assert.ok(fxMasterSetting, "FXMaster 客户端设置已登记");
+        fxMasterSetting.onChange(false);
+        assert.notEqual(view.renderer.render, compatRender, "热关闭 FXMaster 后应释放捕获包装");
         fxMasterSetting.onChange(true);
-        assert.notEqual(view.renderer.render, compatRender, "热开启 FXMaster 后其捕获包装应位于兼容包装外层");
+        assert.equal(view.renderer.render.name, "xjzlDioramaCapturedRender", "热开启 FXMaster 后捕获包装应位于兼容包装外层");
+
+        view.paused = true;
+        for (const callback of hooks.get("rutzTurnMarkerPause") ?? []) callback("rutz-diorama", false);
+        assert.equal(view._down, originalDown, "暂让 2D 时立即释放指针接管");
+        assert.equal(view.renderer._standeeLayout, originalRendererLayout, "暂让 2D 时释放当前渲染包装");
+        assert.equal(viewAdapter.isActive(), false, "暂停时系统视图提供者停止接管");
+
+        view.paused = false;
+        for (const callback of hooks.get("rutzTurnMarkerPause") ?? []) callback("rutz-diorama", true);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.notEqual(view._down, originalDown, "同一视图恢复后重新启用输入");
+        assert.notEqual(view.renderer._standeeLayout, originalRendererLayout, "同一视图恢复后重新启用渲染");
+        view.renderer._standeeLayout();
+        assert.equal(layoutCalls, 2, "恢复后仍只执行一层兼容包装");
+        assert.equal(viewAdapter.isActive(), true);
 
         rutzModule.api.isOpen = false;
         for (const callback of hooks.get("rutzTurnMarkerPause") ?? []) callback("rutz-diorama", false);
@@ -1266,6 +1300,239 @@ test("视图接口和 Rutz API 晚到时安装单套处理器，并在视图关�
         assert.equal(view.renderer._standeeLayout, originalRendererLayout, "关闭视图时应恢复特效布局实例包装");
         assert.equal(view.renderer.render, originalRendererRender, "关闭视图时应先卸载 FXMaster，再恢复被其遮挡的兼容渲染包装");
         assert.equal(viewAdapter.isActive(), false, "视图关闭后接口保持登记但不再接管输入");
+    });
+});
+
+test("地图刚就绪时热启 FXMaster 滤镜不会因同步 render 重复安装", async () => {
+    const compat = await import(new URL("../scripts/diorama-compat.mjs?fx-reentrant=" + Date.now(), import.meta.url));
+    const hooks = new Map();
+    const tickerListeners = [];
+    let applicationCount = 0;
+    const ctx = { setTransform() {}, clearRect() {} };
+    const root = {
+        clientWidth: 800,
+        clientHeight: 600,
+        contains: () => true,
+        appendChild(element) { element.parentElement = this; },
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 })
+    };
+    const viewCanvas = {
+        width: 800,
+        height: 600,
+        clientWidth: 800,
+        clientHeight: 600,
+        style: {},
+        parentElement: root,
+        addEventListener() {},
+        removeEventListener() {},
+        setAttribute() {},
+        after(element) { element.parentElement = root; },
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 })
+    };
+    const renderer = {
+        cols: 4,
+        rows: 4,
+        _drawnSig: "loaded",
+        version: 1,
+        cam: { pitch: 34 },
+        canvas: viewCanvas,
+        render() { return "rendered"; },
+        _drawAreas() {},
+        pick() { return { type: "cell", col: 0, row: 0 }; },
+        _standeeLayout() { return []; },
+        _drawStandees() {},
+        setHighlights() {},
+        _drawAreaEdges() {},
+        needsFrame() { return false; },
+        setEffects() {}
+    };
+    const weather = { set() {}, layers: [], tint: { hidden: false } };
+    const originalWeatherSet = weather.set;
+    const originalWeatherProvider = () => [];
+    const view = {
+        paused: false,
+        root,
+        canvas: viewCanvas,
+        _historyKey: "scene-old|",
+        cfg: { weatherProvider: originalWeatherProvider },
+        weather,
+        renderer
+    };
+    const scene = { id: "scene-1", flags: { fxmaster: {} }, regions: [] };
+    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    let bridgeEnabled = false;
+    const registeredSettings = new Map();
+    const settings = {
+        settings: new Map(),
+        storage: { get: scope => scope === "client" ? { getItem: () => "false" } : null },
+        get: (_namespace, key) => key === "dioramaFxMasterBridge" ? bridgeEnabled : true,
+        register(namespace, key, data) {
+            const fullKey = `${namespace}.${key}`;
+            this.settings.set(fullKey, data);
+            registeredSettings.set(fullKey, data);
+        },
+        async set() {}
+    };
+    const fire = (name, ...args) => {
+        for (const callback of [...(hooks.get(name) ?? [])]) callback(...args);
+    };
+    const countHooks = () => [...hooks.values()].reduce((total, list) => total + list.length, 0);
+    const viewAdapter = { version: 1, registerProvider() { return () => {}; } };
+    class TestFilter {
+        play() {}
+        apply() {}
+        stop() {}
+        destroy() {}
+    }
+    const mockPixi = {
+        Matrix: { IDENTITY: { clone: () => ({}) } },
+        Texture: {
+            from: source => ({
+                source,
+                frame: { x: 0, y: 0, width: 800, height: 600 },
+                baseTexture: { resolution: 1, realWidth: 800, realHeight: 600, setRealSize() {}, update() {} },
+                updateUvs() {},
+                destroy() {}
+            })
+        },
+        RenderTexture: {
+            create: ({ width, height }) => ({
+                width, height,
+                resize(w, h) { this.width = w; this.height = h; },
+                destroy() {}
+            })
+        },
+        Sprite: class Sprite {
+            constructor(texture) { this.texture = texture; this.position = { set() {} }; this.filters = null; this.visible = true; }
+            destroy() {}
+        },
+        Application: class Application {
+            constructor() {
+                applicationCount++;
+                renderer.render(0);
+                this.ticker = { stop() {} };
+                this.stage = { children: [], addChildAt(child, index) { this.children.splice(index, 0, child); }, addChild(child) { this.children.push(child); } };
+                this.renderer = { resolution: 1, resize() {}, render() {} };
+            }
+            destroy() {}
+        },
+        Ticker: { shared: {
+            add(callback) { tickerListeners.push(callback); },
+            remove(callback) { const index = tickerListeners.indexOf(callback); if (index >= 0) tickerListeners.splice(index, 1); }
+        } }
+    };
+
+    await withGlobalsAsync({
+        game: {
+            system: { id: "xjzl-system" },
+            xjzl: { api: { viewAdapter } },
+            user: { getFlag: () => [] },
+            modules: { get: id => id === "rutz-diorama" ? rutz : id === "fxmaster" ? { active: true } : null },
+            settings
+        },
+        canvas: { ready: true, scene, dimensions: { size: 100, sceneX: 0, sceneY: 0, sceneWidth: 400, sceneHeight: 400 } },
+        Hooks: {
+            on(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            once(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            off(name, callback) { hooks.set(name, (hooks.get(name) ?? []).filter(item => item !== callback)); }
+        },
+        document: { createElement: () => ({ className: "", style: {}, width: 0, height: 0, setAttribute() {}, remove() {}, getContext: () => ctx }) },
+        PIXI: mockPixi,
+        CONFIG: { fxmaster: {
+            filterEffects: { simple: TestFilter },
+            collectActiveEffectDefinitions: () => [{ scope: "scene", kind: "filter", id: "flt", type: "simple", options: {} }]
+        } },
+        AbortController,
+        PointerEvent: undefined
+    }, async () => {
+        compat.initDioramaCompat();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const baselineHookCount = countHooks();
+        const fxMasterSetting = registeredSettings.get("xjzl-diorama-props.dioramaFxMasterBridge");
+        assert.ok(fxMasterSetting, "FXMaster 热开关应已注册");
+        assert.equal(applicationCount, 0, "地图未就绪时不应初始化滤镜桥接");
+
+        scene.id = "scene-2";
+        view._historyKey = "scene-2|";
+        fxMasterSetting.onChange(true);
+        await new Promise(resolve => queueMicrotask(resolve));
+
+        assert.equal(applicationCount, 1, "设置回调热开启时滤镜同步 render 重入只能创建一套 PIXI 应用");
+        assert.equal(tickerListeners.length, 1, "设置回调热开启时只能注册一个 ticker");
+        assert.notEqual(view.cfg.weatherProvider, originalWeatherProvider, "设置回调热开启后应接管天气 provider");
+
+        fire("canvasReady");
+
+        assert.equal(applicationCount, 1, "热开启的滤镜同步 render 重入时只能创建一套 PIXI 应用");
+        assert.equal(tickerListeners.length, 1, "热开启后只能注册一个 ticker");
+        assert.notEqual(view.cfg.weatherProvider, originalWeatherProvider, "桥接启用期间应接管天气 provider");
+
+        fire("canvasTearDown");
+        assert.equal(tickerListeners.length, 0, "关闭视图后 ticker 必须全部释放");
+        assert.equal(countHooks(), baselineHookCount, "关闭视图后 FXMaster Hook 必须全部卸载");
+        assert.equal(view.cfg.weatherProvider, originalWeatherProvider, "关闭视图后应恢复原生天气 provider");
+        assert.equal(weather.set, originalWeatherSet, "关闭视图后应恢复原生天气 set");
+        assert.equal(renderer.render.name, "render", "关闭视图后应恢复原生 renderer.render");
+    });
+});
+
+test("独立 FXMaster 在 Rutz 首帧地图迟到后安装桥接", async () => {
+    const compat = await import(new URL("../scripts/diorama-compat.mjs?late-fx-map=" + Date.now(), import.meta.url));
+    const hooks = new Map();
+    const root = {
+        clientWidth: 800,
+        clientHeight: 600,
+        appendChild(element) { element.parentElement = this; },
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 })
+    };
+    const viewCanvas = { parentElement: root, after(element) { element.parentElement = root; } };
+    const originalRender = function render() { return "rendered"; };
+    const view = {
+        paused: false,
+        root,
+        canvas: viewCanvas,
+        _historyKey: "scene-old|",
+        cfg: { weatherProvider: () => [] },
+        weather: { set() {} },
+        renderer: {
+            render: originalRender,
+            _drawAreas() { return undefined; },
+            flatTokens: true
+        }
+    };
+    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    const settings = { settings: new Map(), storage: { get: () => null } };
+    const document = {
+        createElement: () => ({ className: "", style: {}, setAttribute() {}, remove() {}, getContext: () => null })
+    };
+    const fire = (name, ...args) => {
+        for (const callback of hooks.get(name) ?? []) callback(...args);
+    };
+
+    await withGlobalsAsync({
+        game: {
+            system: { id: "other-system" },
+            modules: { get: id => id === "rutz-diorama" ? rutz : id === "fxmaster" ? { active: true } : null },
+            settings
+        },
+        canvas: { ready: true, scene: { id: "scene-1", regions: [] } },
+        Hooks: {
+            on(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            once(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            off(name, callback) { hooks.set(name, (hooks.get(name) ?? []).filter(item => item !== callback)); }
+        },
+        document
+    }, async () => {
+        compat.initDioramaCompat();
+        const probeRender = view.renderer.render;
+        assert.notEqual(probeRender, originalRender, "地图未就绪时应安装一次性首帧检查");
+
+        view._historyKey = "scene-1|";
+        assert.equal(view.renderer.render(), "rendered");
+        assert.equal(view.renderer.render.name, "xjzlDioramaCapturedRender", "首个有效地图帧后应接入独立 FXMaster 捕获桥");
+
+        fire("canvasTearDown");
+        assert.equal(view.renderer.render, originalRender, "画布卸载时应清理首帧与 FXMaster 包装");
     });
 });
 
@@ -1289,7 +1556,7 @@ test("旧系统仍持有兼容设置时模组不重复接管系统兼容层", as
     withGlobals({
         game: {
             system: { id: "xjzl-system" },
-            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null },
+            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
             settings: {
                 settings: new Map([["xjzl-system.dioramaFxMasterBridge", {}]]),
                 register: (...args) => registrations.push(args)
@@ -1331,7 +1598,7 @@ test("关闭光环动态特效时帧判断先检查开关，不遍历 Region", (
     withGlobals({
         canvas: { ready: true, scene: { id: "scene-test", regions } },
         game: {
-            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "2.8.1", api: { isOpen: true, view } } : null },
+            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
             settings: {
                 settings: new Map([
                     ["xjzl-system.auraParticles", {}],

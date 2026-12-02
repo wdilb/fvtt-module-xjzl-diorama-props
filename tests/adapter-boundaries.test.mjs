@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectPlacements, filterManagedPropStandees, installDioramaAdapter, intersectPlacementRay, placementContainsPoint } from "../scripts/diorama-adapter.mjs";
+import { collectPlacements, filterManagedPropStandees, installDioramaAdapter, intersectPlacementRay, placementContainsPoint, requestDioramaFrame } from "../scripts/diorama-adapter.mjs";
 import {
   checkRutzCompatibility,
   disableTile,
@@ -413,6 +413,27 @@ test("启用与渲染共用 Rutz 版本判断，版本不符时保留原图块",
   assert.equal(updateCalls, 0);
   assert.deepEqual(tile.flags, originalFlags);
   assert.match(notices[0], /2\.8\.1.*2\.8\.2.*原图块设置未修改/);
+});
+
+test("Rutz 3.0 的原生道具降级跳过程序化渲染安装和 Tile 刷帧", () => {
+  let drawCalls = 0;
+  const renderer = { version: 9, _drawAreas() { drawCalls++; } };
+  const view = { renderer };
+  const previousWarn = console.warn;
+  console.warn = () => {};
+  try {
+    withGlobals({
+      game: { modules: new Map([[RUTZ_MODULE_ID, { active: true, version: "3.0.0", api: { view } }]]) },
+      canvas: { scene: { id: "scene-3" } }
+    }, () => {
+      assert.equal(installDioramaAdapter(view), false);
+      requestDioramaFrame("scene-3");
+      assert.equal(renderer.version, 9, "Rutz 3.0 下 Tile 变化不应触发道具刷帧");
+      assert.equal(drawCalls, 0);
+    });
+  } finally {
+    console.warn = previousWarn;
+  }
 });
 
 test("移动或隐藏道具会刷新原生投影，适配器销毁时恢复原生入口", () => {

@@ -1,4 +1,6 @@
 /** 本模组的 Tile 外观数据及立体道具启停 API。 */
+import { isRutz3Compatible, TARGET_RUTZ_VERSION } from "./diorama-view-state.mjs";
+
 export const MODULE_ID = "xjzl-diorama-props";
 export const RUTZ_MODULE_ID = "rutz-diorama";
 export const SUPPORTED_RUTZ_VERSION = "2.8.1";
@@ -30,6 +32,12 @@ export function checkRutzCompatibility(module = globalThis.game?.modules?.get?.(
     return { compatible: false, message: `请先启用 rutz-diorama ${SUPPORTED_RUTZ_VERSION}。` };
   }
   if (module.version !== SUPPORTED_RUTZ_VERSION) {
+    if (module.version === TARGET_RUTZ_VERSION) {
+      return {
+        compatible: false,
+        message: `Rutz Diorama ${TARGET_RUTZ_VERSION} 的原创道具渲染与编辑尚未在第一阶段启用；现有图块将保留原生显示和数据。`
+      };
+    }
     return {
       compatible: false,
       message: `立体道具仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 ${module.version ?? "未知"}。`
@@ -195,6 +203,12 @@ export async function enableTile(tile, options = {}) {
 
 /** 停用立体道具；只恢复仍保持本模组所设值的 Rutz 显示模式和图块模式。 */
 export async function disableTile(tile) {
+  const rutzModule = globalThis.game?.modules?.get?.(RUTZ_MODULE_ID);
+  if (isRutz3Compatible(rutzModule)) {
+    const compatibility = checkRutzCompatibility(rutzModule);
+    globalThis.ui?.notifications?.error?.(`无法停用立体道具：${compatibility.message}原图块设置未修改。`);
+    return false;
+  }
   const doc = asTileDocument(tile);
   const current = doc.flags?.[MODULE_ID];
   if (!current) return doc;

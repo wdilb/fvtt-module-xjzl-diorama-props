@@ -7,7 +7,7 @@
  */
 
 import { getDioramaSetting, registerDioramaSettings } from "./diorama-settings.mjs";
-import { placementMapIsReady } from "./diorama-view-state.mjs";
+import { isRutz3Compatible, placementMapIsReady } from "./diorama-view-state.mjs";
 
 const DIORAMA_MOD_ID = "rutz-diorama";
 const FXMASTER_MOD_ID = "fxmaster";
@@ -150,7 +150,7 @@ export function isDioramaFxMasterBridgeEnabled() {
 export function registerDioramaFxMasterSetting(onChange) {
     const modActive = Boolean(globalThis.game?.modules?.get?.(DIORAMA_MOD_ID)?.active) && isFxMasterModuleActive();
     if (!modActive) return false;
-    const rutzActive = Boolean(globalThis.game?.modules?.get?.(DIORAMA_MOD_ID)?.active);
+    const rutzActive = isRutz3Compatible(globalThis.game?.modules?.get?.(DIORAMA_MOD_ID));
     const registered = registerDioramaSettings({
         systemHandoff: Boolean(globalThis.game?.xjzl?.api?.viewAdapter?.version === 1),
         onFxMasterChange: onChange
@@ -2944,7 +2944,7 @@ export function getDioramaFxMasterOverlayElement(view) {
  * @returns {() => void} 卸载清理函数
  */
 export function installDioramaFxMasterBridge(view, isActive = () => true) {
-    if (!view || !isFxMasterModuleActive() || !isDioramaFxMasterBridgeEnabled()) {
+    if (!view || !isRutz3Compatible() || !isFxMasterModuleActive() || !isDioramaFxMasterBridgeEnabled()) {
         return () => {};
     }
 

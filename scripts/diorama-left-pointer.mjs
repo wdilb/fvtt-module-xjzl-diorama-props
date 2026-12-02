@@ -84,6 +84,12 @@ function getTilePlacementRoute(view) {
 }
 
 function getScenePoint(view, event, { ox, oy, size }) {
+    const groundSpot = globalThis.game?.modules?.get?.("rutz-diorama")?.api?.groundSpot;
+    if (typeof groundSpot === "function") {
+        // Rutz 的 exact 已按 gridFrame 处理背景偏移，直接传给 Foundry，不能再次换算。
+        const exact = groundSpot(event)?.exact;
+        return Number.isFinite(exact?.x) && Number.isFinite(exact?.y) ? { x: exact.x, y: exact.y } : null;
+    }
     const [x, y] = view._xy(event);
     const hit = view.renderer.pick(x, y, { tokens: false, doors: false });
     if (hit?.type !== "cell") return null;

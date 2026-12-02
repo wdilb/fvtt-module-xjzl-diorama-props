@@ -22,7 +22,7 @@ import {
   readAppearance
 } from "./props-data.mjs";
 import { fitPlacementToModel } from "./prop-geometry.mjs";
-import { placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
+import { isRutz3Compatible, placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
 
 export const CUSTOM_PRESETS_SETTING = "customPresets";
 
@@ -425,6 +425,8 @@ export function mergeNewPropSubmission(formObject, tile) {
  * 按启动时捕获的参数批量写入 Tile 外观，避免异步更新期间面板改选目标影响后续图块。
  */
 export async function applyAppearanceToTileTargets({ targets, appearance, enabled, reapplyRutz }) {
+  const compatibility = checkRutzCompatibility();
+  if (!compatibility.compatible) throw new Error(`${compatibility.message} 原图块设置未修改。`);
   const targetSnapshot = [...targets];
   const appearanceSnapshot = normalizeAppearance(appearance);
   const shouldEnable = enabled === true;
@@ -538,6 +540,7 @@ export function pickPlacementStart(view, clientX, clientY) {
 
 function configurePropTileConfig(application, element) {
   if (application?.constructor?.name !== "TileConfig" || application.document?.documentName !== "Tile") return;
+  if (!checkRutzCompatibility().compatible) return;
   const document = application.document;
   const root = element instanceof HTMLElement ? element : element?.[0] ?? application.element;
   if (!root || !readAppearance(document)) return;
@@ -594,6 +597,7 @@ function configurePropTileConfig(application, element) {
 
 /** 固定受管道具的 Rutz 非地面模式，兼容原生 TileConfig 与 Rutz 的外观快捷菜单。 */
 export function enforceManagedPropTileMode(tile, updateData) {
+  if (isRutz3Compatible()) return false;
   const data = updateData ?? {};
   const flagsUpdate = data.flags;
   const nestedFlags = flagsUpdate && typeof flagsUpdate === "object" && !Array.isArray(flagsUpdate) ? flagsUpdate : null;
@@ -850,6 +854,11 @@ function appClass() {
 
     async apply() {
       if (this.applying) return;
+      const compatibility = checkRutzCompatibility();
+      if (!compatibility.compatible) {
+        ui.notifications.error(`${compatibility.message} 未修改图块。`);
+        return;
+      }
       const selectedTiles = currentTileDocuments();
       if (this.sceneId !== canvas?.scene?.id || !sameTileTargets(this.selectedTiles, selectedTiles)) {
         this.refreshTargets(this.view, selectedTiles, canvas?.scene?.id ?? null);
@@ -866,10 +875,6 @@ function appClass() {
       const enabled = this.enabled;
       const reapplyRutz = this.reapplyRutz;
       const operationSceneId = this.sceneId;
-      if (enabled && !checkRutzCompatibility().compatible) {
-        ui.notifications.error(`${checkRutzCompatibility().message} 未修改图块。`);
-        return;
-      }
       this.applying = true;
       const applyButton = this.element?.querySelector('[data-action="apply"]');
       if (applyButton) {
@@ -921,6 +926,11 @@ function appClass() {
     }
 
     async savePreset() {
+      const compatibility = checkRutzCompatibility();
+      if (!compatibility.compatible) {
+        ui.notifications.warn(compatibility.message);
+        return;
+      }
       const appearance = this.readDraft();
       const result = await foundry.applications.api.DialogV2.input({
         window: { title: "保存世界内立体外观预设" },
@@ -942,6 +952,11 @@ function appClass() {
     }
 
     async deletePreset() {
+      const compatibility = checkRutzCompatibility();
+      if (!compatibility.compatible) {
+        ui.notifications.warn(compatibility.message);
+        return;
+      }
       const preset = findPreset(this.selectedPresetKey);
       if (!preset || preset.kind !== "custom") return;
       const confirmed = await foundry.applications.api.DialogV2.confirm({

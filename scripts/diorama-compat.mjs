@@ -14,8 +14,8 @@ import {
     installDioramaFxMasterBridge,
     isDioramaFxMasterBridgeEnabled
 } from "./diorama-fxmaster-compat.mjs";
-import { checkRutzCompatibility } from "./props-data.mjs";
-import { placementMapIsReady } from "./diorama-view-state.mjs";
+import { isRutz3Compatible, placementMapIsReady } from "./diorama-view-state.mjs";
+import { deactivateDioramaRenderPass, installDioramaRenderPass } from "./diorama-render-pass.mjs";
 
 const MOD_ID = "rutz-diorama";
 const PATCHED_FOOTPRINT_PICK = Symbol("xjzlDioramaFootprintPickPatched");
@@ -36,6 +36,7 @@ const TAU = Math.PI * 2;
 let initialized = false;
 let leftPointerView = null;
 let rendererFxRenderer = null;
+let rendererFxPassRenderer = null;
 let removeLeftPointer = null;
 let fxMasterBridgeView = null;
 let removeFxMasterBridge = null;
@@ -52,6 +53,7 @@ let warnedAuraRenderFailure = false;
 let warnedFlameProgramFailure = false;
 let viewApi = null;
 let unregisterViewProvider = null;
+let pendingMapReadyProbe = null;
 
 // 2.5D 立体真气焰冠光环与 3D 受击状态存储
 const auraCellCache = new Map();
@@ -67,6 +69,7 @@ const activeStandeeReactions = new Map();
 const activeHitEffects = [];
 const hitCanvasPool = [];
 const tintedSurfaces = new Map();
+const readyMapKeyByView = new WeakMap();
 
 /* -------------------------------------------- */
 /*  状态探测                                      */
@@ -89,7 +92,7 @@ export function getDioramaApi() {
  * @returns {object|null}
  */
 function getOpenDioramaView() {
-    if (!checkRutzCompatibility().compatible) return null;
+    if (!isRutz3Compatible()) return null;
     const api = getDioramaApi();
     if (!api?.isOpen || !api.view) return null;
     const view = api.view;
@@ -131,7 +134,7 @@ export function initDioramaCompat() {
         else tearDownDioramaFxMasterBridge();
     };
     const tryAttachViewApi = () => {
-        if (!checkRutzCompatibility().compatible) return false;
+        if (!isRutz3Compatible()) return false;
         const api = getSystemViewApi();
         if (!api || viewApi === api) return Boolean(api);
         unregisterViewProvider?.();
@@ -150,9 +153,9 @@ export function initDioramaCompat() {
     };
 
     const probeOpen = (registerStandaloneSettings = false) => {
-        if (!initialized || !isDioramaModuleActive()) return;
+        if (!initialized || !isRutz3Compatible()) return;
         if (tryAttachViewApi()) {
-            if (isDioramaOpen()) onDioramaOpen();
+            if (getOpenDioramaView()) onDioramaOpen();
             return;
         }
         // 新系统尚未发布 API 或使用其他系统时，只接管通用 FXMaster 表现。
@@ -160,7 +163,21 @@ export function initDioramaCompat() {
         if (registerStandaloneSettings && (globalThis.game?.system?.id !== "xjzl-system" || !legacySystemSetting)) {
             registerDioramaSettings({ systemHandoff: false, onFxMasterChange: updateFxMaster });
         }
-        if (isDioramaOpen() && !legacySystemSetting) syncDioramaFxMasterBridge(getDioramaView());
+        const view = getOpenDioramaView();
+        if (legacySystemSetting || !view) {
+            stopDioramaMapReadyProbe();
+            tearDownDioramaFxMasterBridge();
+            return;
+        }
+        if (getDioramaView() === view) {
+            stopDioramaMapReadyProbe(view);
+            syncDioramaFxMasterBridge(view);
+        } else {
+            tearDownDioramaFxMasterBridge();
+            watchDioramaFirstValidRender(view, readyView => {
+                if (getDioramaView() === readyView) syncDioramaFxMasterBridge(readyView);
+            });
+        }
     };
 
     if (typeof globalThis.Hooks?.on === "function") {
@@ -169,7 +186,7 @@ export function initDioramaCompat() {
             if (key !== MOD_ID) return;
             if (paused) {
                 if (tryAttachViewApi()) onDioramaOpen();
-                else syncDioramaFxMasterBridge(getDioramaView());
+                else probeOpen();
             } else onDioramaClose();
         });
         for (const hookName of ["createRegion", "updateRegion", "deleteRegion"]) {
@@ -271,32 +288,110 @@ function syncDioramaFxMasterBridge(view) {
         tearDownDioramaFxMasterBridge();
         return;
     }
-    if (!view || !isDioramaFxMasterBridgeEnabled()) {
+    if (!view || getDioramaView() !== view || !isRutz3Compatible() || !isDioramaFxMasterBridgeEnabled()) {
         tearDownDioramaFxMasterBridge();
         return;
     }
-    if (fxMasterBridgeView === view) return;
+    // 设置热开启也会直接进入此入口；先发布地图键，避免滤镜初始化同步 render 时重入安装。
+    readyMapKeyByView.set(view, view._historyKey);
+    if (fxMasterBridgeView === view) {
+        if (view.renderer) {
+            if (rendererFxPassRenderer && rendererFxPassRenderer !== view.renderer) {
+                deactivateDioramaRenderPass(rendererFxPassRenderer);
+            }
+            rendererFxPassRenderer = view.renderer;
+            installDioramaRenderPass(view.renderer, view, () => getDioramaView() === view && isDioramaFxMasterBridgeEnabled());
+        }
+        return;
+    }
     tearDownDioramaFxMasterBridge();
     removeFxMasterBridge = installDioramaFxMasterBridge(view, () => getDioramaView() === view);
     fxMasterBridgeView = view;
+    if (view.renderer) {
+        rendererFxPassRenderer = view.renderer;
+        installDioramaRenderPass(view.renderer, view, () => getDioramaView() === view && isDioramaFxMasterBridgeEnabled());
+    }
 }
 
 function tearDownDioramaFxMasterBridge() {
+    if (rendererFxPassRenderer) deactivateDioramaRenderPass(rendererFxPassRenderer);
+    rendererFxPassRenderer = null;
     removeFxMasterBridge?.();
     removeFxMasterBridge = fxMasterBridgeView = null;
 }
 
+/** 在 Rutz 首次渲染出当前场景与楼层地图后，完成迟到的 FXMaster 接入。 */
+function watchDioramaFirstValidRender(view, onReady) {
+    const renderer = view?.renderer;
+    if (!renderer || typeof renderer.render !== "function") return false;
+    if (pendingMapReadyProbe?.view === view && pendingMapReadyProbe.renderer === renderer) return true;
+    stopDioramaMapReadyProbe();
+
+    const state = {
+        view,
+        renderer,
+        descriptor: Object.getOwnPropertyDescriptor(renderer, "render"),
+        original: renderer.render,
+        wrapper: null,
+        active: true
+    };
+    state.wrapper = function xjzlDioramaMapReadyProbe(...args) {
+        const result = state.original.apply(this, args);
+        if (!state.active || this !== renderer) return result;
+        if (getOpenDioramaView() !== view) {
+            stopDioramaMapReadyProbe(view);
+            return result;
+        }
+        if (getDioramaView() === view) {
+            stopDioramaMapReadyProbe(view);
+            onReady(view);
+        }
+        return result;
+    };
+    renderer.render = state.wrapper;
+    pendingMapReadyProbe = state;
+    return true;
+}
+
+/** 仅在首帧检查仍持有 Renderer.render 时才恢复原描述符。 */
+function stopDioramaMapReadyProbe(view = null) {
+    const state = pendingMapReadyProbe;
+    if (!state || (view && state.view !== view)) return false;
+    state.active = false;
+    pendingMapReadyProbe = null;
+    if (state.renderer.render === state.wrapper) {
+        if (state.descriptor) Object.defineProperty(state.renderer, "render", state.descriptor);
+        else delete state.renderer.render;
+    }
+    return true;
+}
+
 function onDioramaOpen() {
     const view = getOpenDioramaView();
-    if (!view) return;
+    if (!view) {
+        stopDioramaMapReadyProbe();
+        return;
+    }
     if (leftPointerView !== view) {
         removeLeftPointer?.();
         removeLeftPointer = installDioramaLeftPointer(view, () => getDioramaView() === view, setTilePlacementPreview);
         leftPointerView = view;
     }
-    syncDioramaFxMasterBridge(view);
+    if (getDioramaView() === view) {
+        stopDioramaMapReadyProbe(view);
+        readyMapKeyByView.set(view, view._historyKey);
+        // FXMaster 初始化滤镜可能同步调用 renderer.render()；发布地图键后再安装桥接，防止重入。
+        syncDioramaFxMasterBridge(view);
+    } else {
+        tearDownDioramaFxMasterBridge();
+        readyMapKeyByView.delete(view);
+    }
     const installRendererPatches = () => {
         if (getOpenDioramaView() !== view || !view.renderer) return;
+        if (rendererFxRenderer && rendererFxRenderer !== view.renderer) {
+            restoreDioramaRendererFxPatch(rendererFxRenderer);
+            restoreDioramaFootprintPickPatch(rendererFxRenderer);
+        }
         installDioramaFootprintPickPatch(view.renderer);
         installDioramaRendererFxPatch(view.renderer);
     };
@@ -309,6 +404,7 @@ function onDioramaOpen() {
 }
 
 function onDioramaClose() {
+    stopDioramaMapReadyProbe();
     const renderer = rendererFxRenderer;
     if (renderer) {
         restoreDioramaRendererFxPatch(renderer);
@@ -1081,7 +1177,13 @@ export function installDioramaRendererFxPatch(renderer) {
             const view = getOpenDioramaView();
             if (view?.renderer === this && getDioramaView() === view) {
                 if (leftPointerView !== view) onDioramaOpen();
-                else syncOverlayLoop();
+                else {
+                    if (readyMapKeyByView.get(view) !== view._historyKey) {
+                        readyMapKeyByView.set(view, view._historyKey);
+                        syncDioramaFxMasterBridge(view);
+                    }
+                    syncOverlayLoop();
+                }
             }
             return result;
         };
