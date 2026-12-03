@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { applyAppearanceToTileTargets, BUILTIN_PRESETS, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
-import { DEFAULT_APPEARANCE, disableTile, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
+import { applyAppearanceToTileTargets, BUILTIN_GROUPS, BUILTIN_PRESETS, buildPresetTileCreateData, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/prop-browser.mjs";
+import { DEFAULT_APPEARANCE, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props-data.mjs";
 
 async function withGlobalsAsync(values, callback) {
   const keys = Object.keys(values);
@@ -37,6 +37,8 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
   assert.match(BUILTIN_PRESETS[1].topView, /sealed-wine-jar-top-view\.png$/);
   assert.match(BUILTIN_PRESETS[1].appearance.topTexture, /sealed-wine-jar-top\.png$/);
   assert.match(BUILTIN_PRESETS[1].appearance.sideTexture, /sealed-wine-jar-side\.png$/);
+  assert.match(BUILTIN_PRESETS[1].glbAsset.src, /sealed-wine-jar\.glb$/);
+  assert.deepEqual(BUILTIN_PRESETS[1].glbAsset.dimensions, { width: 0.72, depth: 0.72, height: 0.81 });
   assert.equal(BUILTIN_PRESETS[2].name, "雕花石棺");
   assert.equal(BUILTIN_PRESETS[2].appearance.shape, "stone-coffin");
   assert.equal(BUILTIN_PRESETS[2].appearance.height, 0.4);
@@ -50,6 +52,7 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
   assert.equal(BUILTIN_PRESETS[3].appearance.shape, "wooden-square-table");
   assert.deepEqual(BUILTIN_PRESETS[3].footprint, { width: 2, depth: 2 });
   assert.equal(BUILTIN_PRESETS[3].appearance.height, 0.78);
+  assert.equal(BUILTIN_PRESETS[3].glbAsset, undefined, "木方桌继续只作为程序化摆放预设");
   assert.equal(BUILTIN_PRESETS[4].appearance.shape, "wooden-stool");
   assert.equal(BUILTIN_PRESETS[4].appearance.modelAspectRatio, 1);
   assert.equal(BUILTIN_PRESETS[4].appearance.footprintScale, 0.92);
@@ -103,10 +106,55 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
   }
 });
 
-test("Rutz 3.0 第一阶段不改写旧道具的 Tile 表单、flags 或世界预设", async () => {
+test("首批 GLB 道具以名称直接出现，目录没有重复入口", () => {
+  for (const id of ["stone-lantern", "sealed-wine-jar"]) {
+    const preset = BUILTIN_PRESETS.find((entry) => entry.id === id);
+    const groups = BUILTIN_GROUPS.filter((group) => group.presets.includes(id));
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].name, preset.name);
+    assert.deepEqual(groups[0].presets, [id]);
+  }
+  assert.deepEqual(BUILTIN_GROUPS.find((group) => group.id === "decor").presets, ["ironbound-crate"]);
+});
+
+test("通过 GLB 预设摆放原生模型 Tile，程序化预设仍写入原有外观 flags", () => {
+  const lantern = BUILTIN_PRESETS.find(({ id }) => id === "stone-lantern");
+  const jar = BUILTIN_PRESETS.find(({ id }) => id === "sealed-wine-jar");
+  const scene = { levels: { size: 2 } };
+  const level = { id: "upper-floor", elevation: { bottom: 15 } };
+  for (const preset of [lantern, jar]) {
+    const data = buildPresetTileCreateData({
+      preset, appearance: preset.appearance, center: { x: 405, y: 275 }, gridSize: 100,
+      bounds: { width: 1, height: 1 }, level, scene
+    });
+    assert.equal(data.texture.src, preset.topView);
+    assert.equal(data.x, 405);
+    assert.equal(data.y, 275);
+    assert.equal(data.width, Math.round(100 * preset.glbAsset.dimensions.width));
+    assert.equal(data.height, Math.round(100 * preset.glbAsset.dimensions.depth));
+    assert.deepEqual(data.flags[RUTZ_MODULE_ID], {
+      show: "3d", tileMode: "model", model: preset.glbAsset.src
+    });
+    assert.equal(data.flags[MODULE_ID], undefined, "GLB Tile 不应被程序化 Tile 接管");
+    assert.deepEqual(data.levels, [level.id]);
+    assert.equal(data.elevation, level.elevation.bottom);
+  }
+
+  const table = BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table");
+  const procedural = buildPresetTileCreateData({
+    preset: table, appearance: table.appearance, center: { x: 300, y: 200 }, gridSize: 100,
+    bounds: { width: 2, height: 2 }, level: null, scene: { levels: { size: 1 } }
+  });
+  assert.equal(procedural.width, 200);
+  assert.equal(procedural.height, 200);
+  assert.equal(procedural.flags[MODULE_ID].shape, "wooden-square-table");
+  assert.equal(procedural.flags[RUTZ_MODULE_ID].tileMode, MANAGED_RUTZ_TILE_MODE);
+});
+
+test("Rutz 3.0 渲染程序化道具 TileConfig 时不写入旧文档", async () => {
   const hookMap = new Map();
-  const notices = [];
   let tileWrites = 0;
+  const scheduledFrames = [];
   const oldAppearance = { version: 1, enabled: true, shape: "wooden-square-table", height: 0.78 };
   const tile = {
     documentName: "Tile",
@@ -145,27 +193,24 @@ test("Rutz 3.0 第一阶段不改写旧道具的 Tile 表单、flags 或世界�
       }
     },
     HTMLElement: FakeElement,
-    requestAnimationFrame: () => { throw new Error("3.0 道具配置不应安排表单改写"); },
-    ui: { notifications: { error: message => notices.push(message), warn: message => notices.push(message) } }
+    requestAnimationFrame: callback => scheduledFrames.push(callback),
+    ui: { notifications: { error() {}, warn() {} } }
   }, async () => {
     installPropBrowser();
     const config = new TileConfig();
     for (const callback of hookMap.get("renderTileConfig") ?? []) callback(config, config.element);
-    assert.equal(domMutations, 0, "3.0 下现有道具使用原生 TileConfig");
+    assert.equal(domMutations, 1, "3.0 下受管 TileConfig 添加本模组样式标记");
+    assert.equal(scheduledFrames.length, 1, "表单显示调整延后到渲染帧执行");
 
     const updateData = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "model" };
     for (const callback of hookMap.get("preUpdateTile") ?? []) callback(tile, updateData);
     assert.deepEqual(updateData, { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "model" });
-    assert.equal(await disableTile(tile), false, "阶段一停用 API 应失败返回且不移除旧 flags");
-    await assert.rejects(applyAppearanceToTileTargets({ targets: [tile], appearance: oldAppearance, enabled: false }), /原图块设置未修改/);
-    assert.equal(openPropBrowser({ root: { isConnected: true } }), false, "3.0 下不打开原创道具编辑器");
 
     assert.equal(tileWrites, 0);
     assert.deepEqual(tile.flags, {
       [MODULE_ID]: oldAppearance,
       [RUTZ_MODULE_ID]: { show: "2d", tileMode: "center" }
     }, "原有外观 flags 和 Rutz 显示配置应保持原样");
-    assert.ok(notices.length > 0);
   });
 });
 
@@ -229,8 +274,10 @@ test("原生 TileConfig 新建提交桥只展开已启用图块的外观 flags",
   assert.equal(chosenDisplay[`flags.${RUTZ_MODULE_ID}.show`], "2d");
 });
 
-test("Rutz 快捷菜单不能将受管道具切换到地面平铺", () => {
-  const tile = { flags: { [MODULE_ID]: { version: 1, enabled: true } } };
+test("Rutz 3.0 快捷菜单不能将已接管道具切换到地面平铺", () => {
+  const tile = { flags: { [MODULE_ID]: {
+    version: 1, enabled: true, _managedRutzDisplay: { managedTileMode: MANAGED_RUTZ_TILE_MODE }
+  } } };
   const menuUpdate = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "flat" };
   assert.equal(enforceManagedPropTileMode(tile, menuUpdate), true);
   assert.equal(menuUpdate[`flags.${RUTZ_MODULE_ID}.tileMode`], MANAGED_RUTZ_TILE_MODE);
@@ -256,6 +303,12 @@ test("Rutz 快捷菜单不能将受管道具切换到地面平铺", () => {
   const normalUpdate = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "flat" };
   assert.equal(enforceManagedPropTileMode({ flags: {} }, normalUpdate), false);
   assert.equal(normalUpdate[`flags.${RUTZ_MODULE_ID}.tileMode`], "flat");
+
+  const legacyTile = { flags: { [MODULE_ID]: { version: 1, enabled: true, height: 1 } } };
+  const legacyUpdate = { [`flags.${RUTZ_MODULE_ID}.tileMode`]: "model" };
+  assert.equal(enforceManagedPropTileMode(legacyTile, legacyUpdate), false,
+    "尚未由新路径接管的旧图块保留历史模式");
+  assert.equal(legacyUpdate[`flags.${RUTZ_MODULE_ID}.tileMode`], "model");
 });
 
 test("preUpdateTile 注册回调不会取消普通图块更新或道具停用", async () => {
@@ -275,7 +328,7 @@ test("preUpdateTile 注册回调不会取消普通图块更新或道具停用", 
   const ordinaryTile = { flags: {} };
   const managedTile = {
     flags: {
-      [MODULE_ID]: { version: 1, enabled: true },
+      [MODULE_ID]: { version: 1, enabled: true, _managedRutzDisplay: { managedTileMode: MANAGED_RUTZ_TILE_MODE } },
       [RUTZ_MODULE_ID]: { tileMode: MANAGED_RUTZ_TILE_MODE }
     }
   };
@@ -387,7 +440,7 @@ test("批量应用固定目标和外观快照，不受异步期间面板状态�
     operation.appearance.height = 3.5;
     releaseFirst();
     const result = await pending;
-    assert.deepEqual(result, { targetCount: 2, enabled: true, preservedRutzMode: false });
+    assert.deepEqual(result, { targetCount: 2, skippedCount: 0, enabled: true, preservedRutzMode: false });
   });
 
   assert.deepEqual(updates.map(({ id }) => id), ["tile-a", "tile-b"]);
@@ -396,6 +449,37 @@ test("批量应用固定目标和外观快照，不受异步期间面板状态�
     assert.equal(data[`flags.${MODULE_ID}`].height, 1.25);
     assert.equal(data[`flags.${MODULE_ID}`].topColor, "#abcdef");
   }
+});
+
+test("外观批量应用跳过原生 GLB 与 Rutz Props 图块", async () => {
+  const updates = [];
+  const makeTile = (id, flags = {}) => ({
+    id, documentName: "Tile", flags,
+    async update(data) { updates.push({ id, data }); }
+  });
+  const ordinary = makeTile("ordinary");
+  const managed = makeTile("managed", { [MODULE_ID]: { version: 1, enabled: true } });
+  const nativeGlb = makeTile("native-glb", { [RUTZ_MODULE_ID]: { tileMode: "model", model: "worlds/test/model.glb" } });
+  const rutzProp = makeTile("rutz-prop", {
+    "rutz-tactics-props": { item: "chest" }, [RUTZ_MODULE_ID]: { tileMode: "flat" }
+  });
+  const rutzPropLite = makeTile("rutz-prop-lite", {
+    "rutz-tactics-props-lite": { item: "barrel" }, [RUTZ_MODULE_ID]: { tileMode: "model", model: "worlds/test/barrel.glb" }
+  });
+  const game = { modules: new Map([[RUTZ_MODULE_ID, { active: true, version: SUPPORTED_RUTZ_VERSION }]]) };
+
+  await withGlobalsAsync({ game }, async () => {
+    const result = await applyAppearanceToTileTargets({
+      targets: [ordinary, managed, nativeGlb, rutzProp, rutzPropLite],
+      appearance: { height: 1.2, topColor: "#abcdef" },
+      enabled: true,
+      reapplyRutz: false
+    });
+    assert.deepEqual(result, { targetCount: 2, skippedCount: 3, enabled: true, preservedRutzMode: false });
+  });
+
+  assert.deepEqual(updates.map(({ id }) => id), ["ordinary", "managed"]);
+  assert.ok(updates.every(({ data }) => data[`flags.${RUTZ_MODULE_ID}.tileMode`] === MANAGED_RUTZ_TILE_MODE));
 });
 
 test("面板重复提交锁、置顶和无效摆放点击拦截正确", async () => {
@@ -461,6 +545,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     settings: { settings: new Map() },
     modules: new Map([[RUTZ_MODULE_ID, { active: true, version: SUPPORTED_RUTZ_VERSION }]])
   };
+  let claimedKeyHandler = null;
+  let releasedKeyClaims = 0;
   const canvas = {
     scene: { id: "scene-1" },
     tiles: { controlled: [{ document: tileA }, { document: tileB }] }
@@ -488,6 +574,16 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
         groundPickOptions.push(options);
         return groundHitAt(x + 100, y + 50);
       }
+    }
+  };
+  game.modules.get(RUTZ_MODULE_ID).api = {
+    view,
+    claimKeys(handler) {
+      claimedKeyHandler = handler;
+      return () => {
+        if (claimedKeyHandler === handler) claimedKeyHandler = null;
+        releasedKeyClaims++;
+      };
     }
   };
   const domElements = [];
@@ -537,6 +633,35 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     controls.enabled.checked = true;
     assert.equal(openPropBrowser(view), true);
     await app.place();
+    const escapeHandler = claimedKeyHandler;
+    let escapePrevented = false;
+    assert.equal(typeof escapeHandler, "function", "摆放会话通过 Rutz claimKeys 注册 Esc");
+    assert.equal(escapeHandler({
+      type: "keydown", key: "Escape", code: "Escape",
+      preventDefault() { escapePrevented = true; }
+    }), true, "Rutz 捕获器应独占消费摆放期间的 Esc");
+    assert.equal(escapePrevented, true);
+    assert.equal(claimedKeyHandler, null, "Esc 取消后注销按键声明");
+    assert.equal(releasedKeyClaims, 1);
+    assert.equal(windowListeners.has("pointerdown"), false);
+
+    assert.equal(openPropBrowser(view), true);
+    await app.place();
+    const rightClick = {
+      button: 2,
+      target: placementCanvas,
+      clientX: 40,
+      clientY: 60,
+      preventDefault() { this.prevented = true; },
+      stopImmediatePropagation() { this.stopped = true; }
+    };
+    await windowListeners.get("pointerdown")(rightClick);
+    assert.equal(rightClick.prevented, true);
+    assert.equal(rightClick.stopped, true);
+    assert.equal(windowListeners.has("pointerdown"), false, "右键取消后释放摆放监听");
+
+    assert.equal(openPropBrowser(view), true);
+    await app.place();
     let prevented = false;
     let stopped = false;
     const event = {
@@ -569,7 +694,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     });
     await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
     await windowListeners.get("pointermove")(pointerEvent("pointermove", 90, 100));
-    const rangeElement = domElements.find((entry) => entry.className === "xjzl-prop-placement-range");
+    const rangeElement = domElements.filter((entry) => entry.className === "xjzl-prop-placement-range").at(-1);
     assert.equal(rangeElement.hidden, false);
     assert.match(rangeElement.style.clipPath, /^polygon\(/);
     await windowListeners.get("pointerup")(pointerEvent("pointerup", 90, 100));
@@ -603,7 +728,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
 
     assert.equal(openPropBrowser(view), true);
     const browserContext = await app._prepareContext({});
-    assert.equal(browserContext.groups.length, 9);
+    assert.equal(browserContext.groups.length, 11, "新增两款 GLB 道具各自占用一个名称入口");
     assert.deepEqual(browserContext.variants.map(({ id }) => id), [
       "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion"
     ]);

@@ -22,9 +22,11 @@ import {
   readAppearance
 } from "./props-data.mjs";
 import { fitPlacementToModel } from "./prop-geometry.mjs";
-import { isRutz3Compatible, placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
+import { placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
 
 export const CUSTOM_PRESETS_SETTING = "customPresets";
+const PROP_PANEL_BUTTON_ID = "xjzl-diorama-props";
+const RUTZ_PROPS_MODULE_IDS = Object.freeze(["rutz-tactics-props", "rutz-tactics-props-lite"]);
 
 const HOUSE_PRESETS = [
   { id: "plaster-house", name: "白墙瓦房", width: 3, depth: 2, height: 1.25,
@@ -77,6 +79,10 @@ const BASE_PRESETS = Object.freeze([
     name: "封泥酒坛",
     topView: "modules/xjzl-diorama-props/resource/presets/sealed-wine-jar-top-view.png",
     topViewScale: 0.83,
+    glbAsset: Object.freeze({
+      src: `modules/${MODULE_ID}/resource/presets/sealed-wine-jar.glb`,
+      dimensions: Object.freeze({ width: 0.72, depth: 0.72, height: 0.81 })
+    }),
     appearance: Object.freeze({
       ...DEFAULT_APPEARANCE,
       shape: "sealed-jar",
@@ -284,12 +290,13 @@ const BASE_PRESETS = Object.freeze([
   })
 ]);
 
-function presetVariant(baseId, id, name, appearance, footprint = { width: 1, depth: 1 }) {
+function presetVariant(baseId, id, name, appearance, footprint = { width: 1, depth: 1 }, glbAsset = null) {
   const base = BASE_PRESETS.find((preset) => preset.id === baseId);
   return Object.freeze({
     id,
     name,
     footprint: Object.freeze(footprint),
+    ...(glbAsset ? { glbAsset } : {}),
     topView: `modules/${MODULE_ID}/resource/presets/${id}-top-view.png`,
     appearance: Object.freeze({ ...base.appearance, ...appearance })
   });
@@ -304,17 +311,23 @@ export const BUILTIN_PRESETS = Object.freeze([
   presetVariant("stone-well", "stone-lantern", "青石灯笼", {
     shape: "stone-lantern", footprintScale: 0.74, height: 1.05, topColor: "#9a9b8a", sideColor: "#71776a",
     topTexture: `modules/${MODULE_ID}/resource/materials/stone-lantern-top.png`
-  }),
+  }, { width: 1, depth: 1 }, Object.freeze({
+    src: `modules/${MODULE_ID}/resource/presets/stone-lantern.glb`,
+    dimensions: Object.freeze({ width: 0.74, depth: 0.74, height: 1.05 })
+  })),
   ...HOUSE_PRESETS
 ]);
 
-const BUILTIN_GROUPS = [
+/** 内置目录的单条预设入口与可选款式分组。 */
+export const BUILTIN_GROUPS = [
   { id: "buildings", name: "建筑", presets: HOUSE_PRESETS.map(({ id }) => id) },
   { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench"] },
   { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
   { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
   { id: "rocks", name: "岩石", presets: ["mountain-boulder", "weathered-rock-cluster"] },
-  { id: "decor", name: "其他摆件", presets: ["ironbound-crate", "sealed-wine-jar", "stone-lantern"] },
+  { id: "decor", name: "其他摆件", presets: ["ironbound-crate"] },
+  { id: "sealed-wine-jar", name: "封泥酒坛", presets: ["sealed-wine-jar"] },
+  { id: "stone-lantern", name: "青石灯笼", presets: ["stone-lantern"] },
   ...["stone-well", "wooden-training-dummy", "carved-stone-coffin"].map((id) => ({
     id, name: BASE_PRESETS.find((preset) => preset.id === id).name, presets: [id]
   }))
@@ -334,6 +347,10 @@ let BrowserApplication;
 let browserInstance = null;
 let tilePickerApiState = null;
 let placementState = null;
+
+function setPropPanelButtonOn(on) {
+  game.modules?.get?.(RUTZ_MODULE_ID)?.api?.setPanelButtonOn?.(PROP_PANEL_BUTTON_ID, on);
+}
 
 function customPresets() {
   if (!game.settings.settings.has(`${MODULE_ID}.${CUSTOM_PRESETS_SETTING}`)) return [];
@@ -428,12 +445,13 @@ export async function applyAppearanceToTileTargets({ targets, appearance, enable
   const compatibility = checkRutzCompatibility();
   if (!compatibility.compatible) throw new Error(`${compatibility.message} 原图块设置未修改。`);
   const targetSnapshot = [...targets];
+  const writableTargets = targetSnapshot.filter((tile) => !isRutzOwnedTile(tile));
   const appearanceSnapshot = normalizeAppearance(appearance);
   const shouldEnable = enabled === true;
   const shouldReapplyRutz = reapplyRutz === true;
   let preservedRutzMode = false;
 
-  for (const tile of targetSnapshot) {
+  for (const tile of writableTargets) {
     if (!shouldEnable) {
       await disableTile(tile);
       continue;
@@ -452,7 +470,19 @@ export async function applyAppearanceToTileTargets({ targets, appearance, enable
       preservedRutzMode = true;
     } else await enableTile(tile, appearanceSnapshot);
   }
-  return { targetCount: targetSnapshot.length, enabled: shouldEnable, preservedRutzMode };
+  return {
+    targetCount: writableTargets.length,
+    skippedCount: targetSnapshot.length - writableTargets.length,
+    enabled: shouldEnable,
+    preservedRutzMode
+  };
+}
+
+/** 原生 Rutz 模型与 Props 图块由其所属模块管理，外观面板不得接管。 */
+function isRutzOwnedTile(tile) {
+  const rutzFlags = tile?.flags?.[RUTZ_MODULE_ID] ?? {};
+  const hasRutzPropsItem = RUTZ_PROPS_MODULE_IDS.some((id) => tile?.flags?.[id]?.item);
+  return (rutzFlags.tileMode === "model" && !readAppearance(tile)) || hasRutzPropsItem;
 }
 
 /** 为新图块指定当前楼层，并沿用 Rutz 多楼层的有限底部标高基准。 */
@@ -485,6 +515,48 @@ export function defaultPlacementBounds(start, preset) {
   const width = Number.isInteger(preset?.footprint?.width) && preset.footprint.width > 0 ? preset.footprint.width : 1;
   const height = Number.isInteger(preset?.footprint?.depth) && preset.footprint.depth > 0 ? preset.footprint.depth : 1;
   return { left: start.col, top: start.row, width, height, right: start.col + width, bottom: start.row + height };
+}
+
+/** 生成内置预设的原生 TileConfig 初始数据；GLB 只登记 Rutz 原生模型字段。 */
+export function buildPresetTileCreateData({ preset, appearance, center, gridSize, bounds, level, scene }) {
+  if (!preset?.topView || !Number.isFinite(gridSize) || gridSize <= 0
+      || !Number.isFinite(center?.x) || !Number.isFinite(center?.y) || !bounds) {
+    throw new Error("道具预设的顶视图、网格尺寸或摆放中心不可用。");
+  }
+  const modelSize = preset.glbAsset?.dimensions;
+  const createData = {
+    name: preset.name,
+    texture: {
+      src: preset.topView,
+      anchorX: 0.5,
+      anchorY: 0.5,
+      fit: "contain",
+      scaleX: preset.topViewScaleX ?? preset.topViewScale ?? 1,
+      scaleY: preset.topViewScaleY ?? preset.topViewScale ?? 1
+    },
+    x: Math.round(center.x),
+    y: Math.round(center.y),
+    width: Math.round(gridSize * (modelSize?.width ?? bounds.width)),
+    height: Math.round(gridSize * (modelSize?.depth ?? bounds.height)),
+    flags: preset.glbAsset ? {
+      [RUTZ_MODULE_ID]: { show: "3d", tileMode: "model", model: preset.glbAsset.src }
+    } : {
+      [MODULE_ID]: {
+        ...normalizeAppearance(appearance),
+        _managedRutzDisplay: {
+          wasSet: false,
+          value: null,
+          managedValue: "3d",
+          tileModeWasSet: false,
+          tileModeValue: null,
+          managedTileMode: MANAGED_RUTZ_TILE_MODE
+        }
+      },
+      [RUTZ_MODULE_ID]: { show: "3d", tileMode: MANAGED_RUTZ_TILE_MODE }
+    }
+  };
+  Object.assign(createData, placementLevelDefaults(level, scene));
+  return createData;
 }
 
 function updatePlacementRangePreview(state) {
@@ -543,12 +615,13 @@ function configurePropTileConfig(application, element) {
   if (!checkRutzCompatibility().compatible) return;
   const document = application.document;
   const root = element instanceof HTMLElement ? element : element?.[0] ?? application.element;
-  if (!root || !readAppearance(document)) return;
+  if (!root) return;
   const windowRoot = application.element instanceof HTMLElement ? application.element : root.closest?.(".application, .window-app") ?? root;
-  windowRoot.classList.add("xjzl-prop-tile-config");
+  const managedProp = Boolean(readAppearance(document));
+  windowRoot.classList.add("xjzl-rutz-tile-config");
   const fit = () => {
     if (!windowRoot.isConnected) return;
-    const top = 8;
+    const top = Math.min(8, Math.max(0, window.innerHeight - 80));
     const headerHeight = windowRoot.querySelector(".window-header")?.offsetHeight ?? 32;
     try {
       application.setPosition?.({ top, height: "auto" });
@@ -563,23 +636,28 @@ function configurePropTileConfig(application, element) {
       content.style.overflowY = "auto";
       content.style.overscrollBehavior = "contain";
     }
+    const rutzApi = game.modules?.get?.(RUTZ_MODULE_ID)?.api;
+    if (rutzApi?.isOpen && typeof rutzApi.toTop === "function") rutzApi.toTop(windowRoot);
     const rutzGroup = root.querySelector(".rdio-tile-mode");
-    if (!rutzGroup || rutzGroup.querySelector(".xjzl-prop-rutz-hint")) return;
-    rutzGroup.classList.add("xjzl-prop-rutz-managed");
-    const tileMode = rutzGroup.querySelector(`select[name="flags.${RUTZ_MODULE_ID}.tileMode"]`);
-    if (tileMode) {
-      tileMode.value = MANAGED_RUTZ_TILE_MODE;
-      tileMode.hidden = true;
-    }
-    for (const control of rutzGroup.querySelectorAll(".rdio-tile-center, .rdio-tile-free")) control.hidden = true;
-    const hint = rutzGroup.querySelector(".hint");
-    if (hint) {
-      hint.classList.add("xjzl-prop-rutz-hint");
-      hint.textContent = "立体道具使用本模组的实体模型；Rutz 自带的平铺图像与立牌已停用。上方显示选项仍可控制普通 2D 画布中的顶视图。";
+    if (!rutzGroup) return;
+    if (managedProp) {
+      rutzGroup.classList.add("xjzl-prop-rutz-managed");
+      const tileMode = rutzGroup.querySelector(`select[name="flags.${RUTZ_MODULE_ID}.tileMode"]`);
+      if (tileMode) {
+        tileMode.value = MANAGED_RUTZ_TILE_MODE;
+        tileMode.hidden = true;
+      }
+      for (const control of rutzGroup.querySelectorAll(".rdio-tile-center, .rdio-tile-free")) control.hidden = true;
+      const hint = rutzGroup.querySelector(".hint");
+      if (hint && !hint.classList.contains("xjzl-prop-rutz-hint")) {
+        hint.classList.add("xjzl-prop-rutz-hint");
+        hint.textContent = "立体道具使用本模组的实体模型；Rutz 自带的平铺图像与立牌已停用。上方显示选项仍可控制普通 2D 画布中的顶视图。";
+      }
     }
   };
   requestAnimationFrame(fit);
 
+  if (!managedProp) return;
   const form = root?.matches?.("form") ? root : root?.querySelector?.("form");
   if (!form || form.dataset.xjzlPropFlags === "true") return;
   form.dataset.xjzlPropFlags = "true";
@@ -597,7 +675,6 @@ function configurePropTileConfig(application, element) {
 
 /** 固定受管道具的 Rutz 非地面模式，兼容原生 TileConfig 与 Rutz 的外观快捷菜单。 */
 export function enforceManagedPropTileMode(tile, updateData) {
-  if (isRutz3Compatible()) return false;
   const data = updateData ?? {};
   const flagsUpdate = data.flags;
   const nestedFlags = flagsUpdate && typeof flagsUpdate === "object" && !Array.isArray(flagsUpdate) ? flagsUpdate : null;
@@ -606,12 +683,22 @@ export function enforceManagedPropTileMode(tile, updateData) {
     || Object.hasOwn(nestedFlags ?? {}, `-=${MODULE_ID}`)
     || data[`flags.${MODULE_ID}.enabled`] === false
     || propUpdate?.enabled === false;
-  if (!readAppearance(tile) || disabling) return false;
+  const managedMode = tile?.flags?.[MODULE_ID]?._managedRutzDisplay?.managedTileMode;
+  if (!readAppearance(tile) || managedMode !== MANAGED_RUTZ_TILE_MODE || disabling) return false;
 
   const rutzKey = `flags.${RUTZ_MODULE_ID}.tileMode`;
+  const rutzDeleteKey = `flags.${RUTZ_MODULE_ID}.-=tileMode`;
+  const nestedRutzFlags = nestedFlags?.[RUTZ_MODULE_ID];
+  const nestedRutzDelete = nestedRutzFlags && Object.hasOwn(nestedRutzFlags, "-=tileMode");
+  const modeWasExplicitlyUpdated = Object.hasOwn(data, rutzKey)
+    || Object.hasOwn(data, rutzDeleteKey)
+    || Boolean(nestedRutzFlags && (Object.hasOwn(nestedRutzFlags, "tileMode") || nestedRutzDelete));
+  if (!modeWasExplicitlyUpdated) return false;
+
+  if (Object.hasOwn(data, rutzDeleteKey)) delete data[rutzDeleteKey];
+  if (nestedRutzDelete) delete nestedRutzFlags["-=tileMode"];
   if (nestedFlags) {
-    const rutzFlags = nestedFlags[RUTZ_MODULE_ID];
-    if (!rutzFlags || typeof rutzFlags !== "object" || Array.isArray(rutzFlags)) nestedFlags[RUTZ_MODULE_ID] = {};
+    if (!nestedRutzFlags || typeof nestedRutzFlags !== "object" || Array.isArray(nestedRutzFlags)) nestedFlags[RUTZ_MODULE_ID] = {};
     nestedFlags[RUTZ_MODULE_ID].tileMode = MANAGED_RUTZ_TILE_MODE;
   }
   if (!nestedFlags || Object.hasOwn(data, rutzKey)) data[rutzKey] = MANAGED_RUTZ_TILE_MODE;
@@ -692,6 +779,7 @@ function appClass() {
         ? ROCK_SIZES.map((size) => ({ ...size, selected: this.rockSize === size.id }))
         : [];
       const footprint = preset?.isBuiltin ? defaultPlacementBounds({ col: 0, row: 0 }, preset) : null;
+      const modelSize = preset?.glbAsset?.dimensions;
       const selectedTile = this.selectedTiles[0];
       const rutzModeChanged = this.selectedTiles.some((tile) => {
         const moduleFlags = tile.flags?.[MODULE_ID];
@@ -707,7 +795,13 @@ function appClass() {
         groups,
         variants,
         rockSizes,
-        placementFootprint: footprint ? `${footprint.width} × ${footprint.height} 格` : "",
+        placementFootprint: modelSize
+          ? `原生 GLB · 实体 ${modelSize.width} × ${modelSize.depth} 格`
+          : footprint ? `${footprint.width} × ${footprint.height} 格` : "",
+        isNativeModelPreset: Boolean(preset?.glbAsset),
+        appearanceEditHint: preset?.glbAsset
+          ? "新摆放使用固定 GLB；下方外观参数只用于编辑已有程序化图块。原生模型的显示与外观在 TileConfig 和 Rutz 图块样式中编辑。"
+          : "",
         customPresets: presets.filter((entry) => entry.kind === "custom").map((entry) => ({
           ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance)
         })),
@@ -798,7 +892,11 @@ function appClass() {
       await super._preClose(options);
       // V14 默认会等待窗口收缩动画；这个独立选择器直接移除即可。
       options.animate = false;
-      if (browserInstance === this) browserInstance = null;
+      if (browserInstance === this) {
+        browserInstance = null;
+        cancelPropPlacement(this.view);
+        setPropPanelButtonOn(false);
+      }
     }
 
     readDraft() {
@@ -882,7 +980,7 @@ function appClass() {
         applyButton.setAttribute("aria-busy", "true");
       }
       try {
-        const { targetCount, enabled: appliedEnabled, preservedRutzMode } = await applyAppearanceToTileTargets({
+        const { targetCount, skippedCount, enabled: appliedEnabled, preservedRutzMode } = await applyAppearanceToTileTargets({
           targets,
           appearance,
           enabled,
@@ -890,9 +988,10 @@ function appClass() {
         });
         // 操作期间若面板已切换到其他场景/选区，完成时不要覆盖新目标的界面状态。
         if (this.sceneId === operationSceneId && sameTileTargets(this.selectedTiles, targets)) {
+          const skipNotice = skippedCount ? ` 已跳过 ${skippedCount} 个由 Rutz 管理的原生图块。` : "";
           this.status = appliedEnabled
-            ? `已将立体外观写入 ${targetCount} 个图块。原有图片和摆放数据已保留。${preservedRutzMode ? " Rutz 的普通画布显示选择已保留；如需恢复默认仅 3D，请勾选重新接管后再应用。" : ""}`
-            : `已停用 ${targetCount} 个图块的立体外观。`;
+            ? `已将立体外观写入 ${targetCount} 个图块。原有图片和摆放数据已保留。${preservedRutzMode ? " Rutz 的普通画布显示选择已保留；如需恢复默认仅 3D，请勾选重新接管后再应用。" : ""}${skipNotice}`
+            : `已停用 ${targetCount} 个图块的立体外观。${skipNotice}`;
         }
       } finally {
         this.applying = false;
@@ -990,14 +1089,25 @@ export function openPropBrowser(view) {
     if (browserInstance.view !== view || browserInstance.sceneId !== sceneId || !sameTileTargets(browserInstance.selectedTiles, selectedTiles)) {
       browserInstance.refreshTargets(view, selectedTiles, sceneId);
       browserInstance.render({ force: true });
+      setPropPanelButtonOn(true);
       return true;
     }
     browserInstance.bringToFront();
+    setPropPanelButtonOn(true);
     return true;
   }
   browserInstance = new (appClass())(view);
   browserInstance.render({ force: true });
+  setPropPanelButtonOn(true);
   return true;
+}
+
+/** 由 Rutz 面板关闭工具时统一关闭选择器并取消未完成的摆放。 */
+export function closePropBrowser(view = null) {
+  const app = browserInstance;
+  if (app && (!view || app.view === view)) app.close();
+  cancelPropPlacement(view);
+  setPropPanelButtonOn(false);
 }
 
 function armTilePlacement(view, preset, appearance) {
@@ -1010,7 +1120,10 @@ function armTilePlacement(view, preset, appearance) {
   }
   const clickBounds = defaultPlacementBounds({ col: 0, row: 0 }, preset);
   const clickFootprint = `${clickBounds.width} × ${clickBounds.height}`;
-  const clickInstruction = `直接单击按预设占地 ${clickFootprint} 格，拖动可自定范围`;
+  const fixedModel = preset.glbAsset ?? null;
+  const clickInstruction = fixedModel
+    ? `单击按模型默认尺寸 ${fixedModel.dimensions.width} × ${fixedModel.dimensions.depth} 格摆放`
+    : `直接单击按预设占地 ${clickFootprint} 格，拖动可自定范围`;
   const state = { view, sceneId, levelId, preset, cleanup: null, mapWaitNotified: false, drag: null, rangeElement: null };
   const banner = document.createElement("div");
   banner.className = "xjzl-prop-placement";
@@ -1031,6 +1144,8 @@ function armTilePlacement(view, preset, appearance) {
 
   const documentContextIsCurrent = () => view.root?.isConnected
     && view.canvas?.isConnected
+    && !view.paused
+    && (!game.modules?.get?.(RUTZ_MODULE_ID)?.api?.view || game.modules.get(RUTZ_MODULE_ID).api.view === view)
     && canvas?.scene?.id === state.sceneId
     && (canvas?.level?.id ?? null) === state.levelId;
   const cleanup = () => {
@@ -1046,22 +1161,35 @@ function armTilePlacement(view, preset, appearance) {
     window.removeEventListener("pointermove", onPointerMove, true);
     window.removeEventListener("pointerup", onPointerUp, true);
     window.removeEventListener("pointercancel", onPointerCancel, true);
-    window.removeEventListener("keydown", onKeyDown, true);
+    if (state.releaseKeyClaim) {
+      state.releaseKeyClaim();
+      state.releaseKeyClaim = null;
+    } else window.removeEventListener("keydown", onKeyDown, true);
     cancel.removeEventListener("click", cleanup);
     rangeElement.remove();
     banner.remove();
     if (placementState === state) placementState = null;
+    setPropPanelButtonOn(false);
   };
   state.cleanup = cleanup;
   const onKeyDown = (event) => {
-    if (event.key !== "Escape") return;
+    if (event.type !== "keydown" || (event.code !== "Escape" && event.key !== "Escape") || placementState !== state) return false;
     event.preventDefault();
+    if (!state.usesKeyClaim) event.stopImmediatePropagation();
     cleanup();
+    return true;
   };
   const onPointerDown = (event) => {
     const target = event.target;
     const targetCanvas = view.canvas;
-    if (event.button !== 0 || !targetCanvas || !(target === targetCanvas || targetCanvas.contains(target)) || target.closest?.(".rdio-panel")) return;
+    if (!targetCanvas || !(target === targetCanvas || targetCanvas.contains(target)) || target.closest?.(".rdio-panel")) return;
+    if (event.button === 2) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cleanup();
+      return;
+    }
+    if (event.button !== 0) return;
     if (!documentContextIsCurrent()) {
       cleanup();
       ui.notifications.warn("场景或楼层已切换，已取消旧场景的摆放操作。");
@@ -1123,6 +1251,10 @@ function armTilePlacement(view, preset, appearance) {
     const hit = pickPlacementGround(view, event.clientX, event.clientY);
     if (hit?.type !== "cell") return;
     state.drag.end = hit;
+    if (fixedModel) {
+      message.textContent = `固定模型将在当前格按默认尺寸摆放；松开后打开原生图块配置。`;
+      return;
+    }
     const bounds = placementCellBounds(state.drag.start, hit);
     message.textContent = `占地范围：${bounds.width} × ${bounds.height} 格；松开鼠标打开原生图块配置。`;
     updatePlacementRangePreview(state);
@@ -1153,9 +1285,9 @@ function armTilePlacement(view, preset, appearance) {
       return;
     }
     state.drag.end = end;
-    const bounds = moved
-      ? placementCellBounds(state.drag.start, end)
-      : defaultPlacementBounds(state.drag.start, preset);
+    const bounds = fixedModel
+      ? defaultPlacementBounds(end, preset)
+      : moved ? placementCellBounds(state.drag.start, end) : defaultPlacementBounds(state.drag.start, preset);
     cleanup();
     try {
       const dimensions = canvas.dimensions;
@@ -1163,38 +1295,13 @@ function armTilePlacement(view, preset, appearance) {
       if (!(Number.isFinite(size) && size > 0)) throw new Error("Foundry 场景网格尺寸不可用。");
       const originX = Math.floor(Number(dimensions.sceneX) / size + 1e-6) * size;
       const originY = Math.floor(Number(dimensions.sceneY) / size + 1e-6) * size;
-      const x = Math.round(originX + (bounds.left + bounds.width / 2) * size);
-      const y = Math.round(originY + (bounds.top + bounds.height / 2) * size);
-      const createData = {
-        name: preset.name,
-        texture: {
-          src: preset.topView,
-          anchorX: 0.5,
-          anchorY: 0.5,
-          fit: "contain",
-          scaleX: preset.topViewScaleX ?? preset.topViewScale ?? 1,
-          scaleY: preset.topViewScaleY ?? preset.topViewScale ?? 1
-        },
-        x,
-        y,
-        width: Math.round(size * bounds.width),
-        height: Math.round(size * bounds.height),
-        flags: {
-          [MODULE_ID]: {
-            ...normalizeAppearance(appearance),
-            _managedRutzDisplay: {
-              wasSet: false,
-              value: null,
-              managedValue: "3d",
-              tileModeWasSet: false,
-              tileModeValue: null,
-              managedTileMode: MANAGED_RUTZ_TILE_MODE
-            }
-          },
-          [RUTZ_MODULE_ID]: { show: "3d", tileMode: MANAGED_RUTZ_TILE_MODE }
-        }
+      const center = {
+        x: originX + (bounds.left + bounds.width / 2) * size,
+        y: originY + (bounds.top + bounds.height / 2) * size
       };
-      Object.assign(createData, placementLevelDefaults(canvas.level, canvas.scene));
+      const createData = buildPresetTileCreateData({
+        preset, appearance, center, gridSize: size, bounds, level: canvas.level, scene: canvas.scene
+      });
       if (typeof canvas.tiles?._createPreview !== "function") {
         throw new Error("本机 Foundry TilesLayer._createPreview 接口不可用，未创建图块。");
       }
@@ -1218,8 +1325,14 @@ function armTilePlacement(view, preset, appearance) {
   cancel.addEventListener("click", cleanup);
   // 在 window 捕获阶段先于 XJZL/Rutz 的画布放置监听接管该次点击。
   window.addEventListener("pointerdown", onPointerDown, true);
-  window.addEventListener("keydown", onKeyDown, true);
   placementState = state;
+  const claimKeys = game.modules?.get?.(RUTZ_MODULE_ID)?.api?.claimKeys;
+  const releaseKeyClaim = typeof claimKeys === "function" ? claimKeys(onKeyDown) : null;
+  if (typeof releaseKeyClaim === "function") {
+    state.releaseKeyClaim = releaseKeyClaim;
+    state.usesKeyClaim = true;
+  } else window.addEventListener("keydown", onKeyDown, true);
+  setPropPanelButtonOn(true);
 }
 
 /** Rutz 关闭视图时清理一次性摆放监听。 */

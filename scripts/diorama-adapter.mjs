@@ -7,7 +7,7 @@ import {
   rockClusterParts
 } from "./prop-geometry.mjs";
 import { checkRutzCompatibility, isHouseShape, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
-import { openPropBrowser } from "./prop-browser.mjs";
+import { closePropBrowser, openPropBrowser } from "./prop-browser.mjs";
 import { visionMode } from "./diorama-view-state.mjs";
 
 const VERTEX_STRIDE = 11 * Float32Array.BYTES_PER_ELEMENT;
@@ -20,7 +20,10 @@ const MODEL_PICK_EXTENTS = {
 };
 const rendererStates = new WeakMap();
 const startupWarnings = new Set();
+const PROP_PANEL_BUTTON_ID = "xjzl-diorama-props";
 let tileApiPickState = null;
+let tileApiOpenState = null;
+let registeredPropPanelApi = null;
 
 const VERTEX_SHADER = `#version 300 es
 precision highp float;
@@ -184,45 +187,53 @@ function createProgram(gl) {
   }
 }
 
-function snapshotSetupState(gl) {
-  return {
-    vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
-    arrayBuffer: gl.getParameter(gl.ARRAY_BUFFER_BINDING)
-  };
+function createVertexResource(gl) {
+  const previousVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+  const previousBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+  const vao = gl.createVertexArray();
+  const buffer = gl.createBuffer();
+  if (!vao || !buffer) {
+    if (vao) gl.deleteVertexArray(vao);
+    if (buffer) gl.deleteBuffer(buffer);
+    throw new Error("无法创建立体道具顶点资源。");
+  }
+  try {
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, VERTEX_STRIDE, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, VERTEX_STRIDE, 3 * Float32Array.BYTES_PER_ELEMENT);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, VERTEX_STRIDE, 7 * Float32Array.BYTES_PER_ELEMENT);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, VERTEX_STRIDE, 9 * Float32Array.BYTES_PER_ELEMENT);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, VERTEX_STRIDE, 10 * Float32Array.BYTES_PER_ELEMENT);
+  } catch (error) {
+    gl.deleteVertexArray(vao);
+    gl.deleteBuffer(buffer);
+    throw error;
+  } finally {
+    gl.bindVertexArray(previousVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, previousBuffer);
+  }
+  return { vao, buffer };
+}
+
+function releaseVertexResource(gl, resource) {
+  if (!resource) return;
+  if (resource.vao) gl.deleteVertexArray(resource.vao);
+  if (resource.buffer) gl.deleteBuffer(resource.buffer);
 }
 
 function createResources(renderer) {
   const gl = renderer.gl;
   const program = createProgram(gl);
-  let vao = null;
-  let buffer = null;
   try {
-    const previous = snapshotSetupState(gl);
-    try {
-      vao = gl.createVertexArray();
-      buffer = gl.createBuffer();
-      if (!vao || !buffer) throw new Error("无法创建立体道具顶点资源。");
-      gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, VERTEX_STRIDE, 0);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, VERTEX_STRIDE, 3 * Float32Array.BYTES_PER_ELEMENT);
-      gl.enableVertexAttribArray(2);
-      gl.vertexAttribPointer(2, 2, gl.FLOAT, false, VERTEX_STRIDE, 7 * Float32Array.BYTES_PER_ELEMENT);
-      gl.enableVertexAttribArray(3);
-      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, VERTEX_STRIDE, 9 * Float32Array.BYTES_PER_ELEMENT);
-      gl.enableVertexAttribArray(4);
-      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, VERTEX_STRIDE, 10 * Float32Array.BYTES_PER_ELEMENT);
-    } finally {
-      gl.bindVertexArray(previous.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, previous.arrayBuffer);
-    }
     return {
       renderer,
       program,
-      vao,
-      buffer,
       textures: new Map(),
       uniforms: {
         vp: gl.getUniformLocation(program, "u_vp"),
@@ -244,8 +255,6 @@ function createResources(renderer) {
       }
     };
   } catch (error) {
-    if (vao) gl.deleteVertexArray(vao);
-    if (buffer) gl.deleteBuffer(buffer);
     gl.deleteProgram(program);
     throw error;
   }
@@ -335,12 +344,27 @@ function transientTileTransforms(view) {
   if (!Array.isArray(marks)) return new Map();
 
   const transforms = new Map();
-  // Rutz 2.8.1 的 marks() 与 pickedTiles() 使用相同的 controlled 顺序，标记本身不包含 Tile ID。
+  // Rutz 3.0.0 的 marks() 与 pickedTiles() 使用相同的 controlled 顺序，标记本身不包含 Tile ID。
   for (let index = 0; index < Math.min(selected.length, marks.length); index++) {
+    const tile = selected[index].document;
     const points = marks[index]?.pts?.slice(0, 4);
     if (!Array.isArray(points) || points.length !== 4 || points.some((point) => !Number.isFinite(point?.[0]) || !Number.isFinite(point?.[1]))) continue;
     // marks() 已按 Rutz gridFrame 的对齐原点换算成格坐标；不可再叠加背景偏移。
     const normalized = points;
+    const centerPx = tileCenter(tile);
+    const angle = Number(tile.rotation ?? 0) * Math.PI / 180;
+    const halfWidth = Math.abs(Number(tile.width)) / 2;
+    const halfHeight = Math.abs(Number(tile.height)) / 2;
+    const gridSize = Number(canvas.dimensions.size);
+    const originX = Math.floor(Number(canvas.dimensions.sceneX) / gridSize + 1e-6) * gridSize;
+    const originY = Math.floor(Number(canvas.dimensions.sceneY) / gridSize + 1e-6) * gridSize;
+    const committed = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+      const localX = sx * halfWidth, localY = sy * halfHeight;
+      const px = centerPx.x + localX * Math.cos(angle) - localY * Math.sin(angle);
+      const py = centerPx.y + localX * Math.sin(angle) + localY * Math.cos(angle);
+      return [(px - originX) / gridSize, (py - originY) / gridSize];
+    });
+    if (normalized.every((point, pointIndex) => Math.hypot(point[0] - committed[pointIndex][0], point[1] - committed[pointIndex][1]) <= 1e-4)) continue;
     const center = normalized.reduce((sum, point) => [sum[0] + point[0] / 4, sum[1] + point[1] / 4], [0, 0]);
     const width = Math.hypot(normalized[1][0] - normalized[0][0], normalized[1][1] - normalized[0][1]);
     const depth = Math.hypot(normalized[2][0] - normalized[1][0], normalized[2][1] - normalized[1][1]);
@@ -421,6 +445,7 @@ export function collectPlacements(renderer, view) {
       height: appearance.height,
       groundY: ground,
       baseY: ground + elevationDelta,
+      preview: Boolean(preview),
       alpha: Math.min(1, Math.max(0, alpha)),
       appearance
     };
@@ -505,8 +530,8 @@ function intersectHouseMesh(origin, direction, mesh) {
   return nearest;
 }
 
-/** 与道具按模型比例适配后的旋转范围相交，返回相机射线进入实体的距离。 */
-export function intersectPlacementRay(origin, direction, placement) {
+/** 返回相机射线进入道具的距离；房屋通过包围盒检查后才请求精确网格。 */
+export function intersectPlacementRay(origin, direction, placement, getHouseMesh = buildPropGeometry) {
   const fitted = fitPlacementToModel(placement);
   const angle = Number(placement.rotation ?? 0) * Math.PI / 180;
   const cos = Math.cos(angle), sin = Math.sin(angle);
@@ -549,7 +574,7 @@ export function intersectPlacementRay(origin, direction, placement) {
     if (near > far) return Infinity;
   }
   if (far < 0) return Infinity;
-  return isHouseShape(placement.appearance?.shape) ? intersectHouseMesh(origin, direction, buildPropGeometry(placement)) : near;
+  return isHouseShape(shape) ? intersectHouseMesh(origin, direction, getHouseMesh(placement)) : near;
 }
 
 function currentRutzView() {
@@ -566,9 +591,10 @@ function stackAtLeast(left, right) {
 }
 
 /** 酒坛实体未命中时跳过它，按 Rutz 原生图块顺序继续查找下层 Tile。 */
-function nativeTileBelowMissedProps(x, z, placements) {
+function nativeTileBelowMissedProps(x, z, placements, renderer) {
   const scene = canvas?.scene, dimensions = canvas?.dimensions;
   if (!scene || !dimensions?.size) return null;
+  const levelId = viewedLevelId(scene);
   const sceneFlags = scene.flags?.[RUTZ_MODULE_ID] ?? {};
   const sceneRule = ["all", "set", "none"].includes(sceneFlags.viewTiles)
     ? sceneFlags.viewTiles
@@ -579,12 +605,15 @@ function nativeTileBelowMissedProps(x, z, placements) {
   const px = originX + x * dimensions.size, py = originY + z * dimensions.size;
   const byId = new Map(placements.map((placement) => [placement.id, placement]));
   const tiles = currentSceneTiles(scene).filter((tile) => {
+    if (!tileIsOnViewedLevel(tile, levelId)) return false;
     if (!tile.texture?.src || (tile.hidden && !game.user?.isGM) || !(Number(tile.alpha ?? 1) > 0.02)) return false;
     const mode = tile.flags?.[RUTZ_MODULE_ID]?.tileMode;
+    const modelPath = String(tile.flags?.[RUTZ_MODULE_ID]?.model ?? "").trim();
+    const hasConfiguredModel = mode === "model" && /\.glb(?:\?|#|$)/i.test(modelPath);
     const configuredShow = tile.flags?.[RUTZ_MODULE_ID]?.show;
     const show = ["2d", "3d", "both"].includes(configuredShow)
       ? configuredShow
-      : sceneRule === "set" ? (["flat", "upright", "panel"].includes(mode) ? "both" : "2d") : "both";
+      : sceneRule === "set" ? (["flat", "upright", "panel"].includes(mode) || hasConfiguredModel ? "both" : "2d") : "both";
     return show !== "2d" && (show === "3d" || canvas.tiles?.get?.(tile.id)?.visible !== false);
   }).sort((a, b) => {
     const left = stackOrder(a), right = stackOrder(b);
@@ -598,10 +627,24 @@ function nativeTileBelowMissedProps(x, z, placements) {
     const localY = dx * Math.sin(angle) + dy * Math.cos(angle);
     if (Math.abs(localX) > Math.abs(Number(tile.width)) / 2 || Math.abs(localY) > Math.abs(Number(tile.height)) / 2) continue;
     const placement = byId.get(tile.id);
-    if (placement && readAppearance(tile) && !placementContainsPoint(placement, x, z)) continue;
+    if (placement && readAppearance(tile)
+      && (!placementVisibleForPicking(renderer, placement) || !placementContainsPoint(placement, x, z))) continue;
     return tile.id;
   }
   return null;
+}
+
+/** 按 Rutz 3.0 模型图块的视野与记忆阈值过滤自绘道具拾取。 */
+export function placementVisibleForPicking(renderer, placement, visibility = visionMode(renderer)) {
+  if (visibility.waitForSource) return false;
+  if (!visibility.active || typeof renderer?.visAt !== "function") return true;
+  const { x, z } = placement;
+  const visible = Math.max(
+    renderer.visAt(x, z),
+    renderer.visAt(x - 0.3, z - 0.3),
+    renderer.visAt(x + 0.3, z + 0.3)
+  );
+  return visible >= 0.35 || (typeof renderer.memAt === "function" && renderer.memAt(x, z) >= 0.4);
 }
 
 export function placementContainsPoint(placement, x, z) {
@@ -628,11 +671,13 @@ function placementIdAtCell(view, x, z, originalAt) {
   const px = originX + x * dimensions.size, py = originY + z * dimensions.size;
   const placements = collectPlacements(renderer, view);
   const nativePlacement = placements.find((placement) => placement.id === nativeId);
-  if (nativePlacement && readAppearance(tileMap.get(nativeId)) && !placementContainsPoint(nativePlacement, x, z)) {
-    nativeId = nativeTileBelowMissedProps(x, z, placements);
+  if (nativePlacement && readAppearance(tileMap.get(nativeId))
+    && (!placementVisibleForPicking(renderer, nativePlacement) || !placementContainsPoint(nativePlacement, x, z))) {
+    nativeId = nativeTileBelowMissedProps(x, z, placements, renderer);
   }
   const candidates = placements
-    .filter((placement) => placementContainsPoint(placement, (px - originX) / dimensions.size, (py - originY) / dimensions.size))
+    .filter((placement) => placementVisibleForPicking(renderer, placement)
+      && placementContainsPoint(placement, (px - originX) / dimensions.size, (py - originY) / dimensions.size))
     .sort((a, b) => {
       const left = stackOrder(tileMap.get(a.id)), right = stackOrder(tileMap.get(b.id));
       return (right[0] - left[0]) || (right[1] - left[1]);
@@ -662,6 +707,7 @@ function placementScreenCenterAsCell(renderer, placement) {
 
 function installTileApiPicker(view) {
   const api = view?.cfg?.tiles;
+  installNativeTileConfigRoute(view);
   if (!api || typeof api.at !== "function" || typeof api.pickBox !== "function") return false;
   if (tileApiPickState?.api === api) return true;
   if (tileApiPickState) restoreTileApiPicker();
@@ -683,6 +729,7 @@ function installTileApiPicker(view) {
     const activeView = currentRutzView();
     if (activeView?.cfg?.tiles !== this) return result;
     for (const placement of collectPlacements(activeView.renderer, activeView)) {
+      if (!placementVisibleForPicking(activeView.renderer, placement)) continue;
       const point = placementScreenCenterAsCell(activeView.renderer, placement);
       if (point && inside(point.x, point.z) && !activeView.cfg.tiles.isPicked?.(placement.id)) {
         activeView.cfg.tiles.select(placement.id, true);
@@ -696,8 +743,47 @@ function installTileApiPicker(view) {
   return true;
 }
 
+/** 把 Rutz 3.0 右键菜单中无事件的 config 调用转回 Foundry 原生 TileConfig。 */
+export function installNativeTileConfigRoute(view) {
+  const api = view?.cfg?.tiles;
+  if (!api || typeof api.open !== "function") return false;
+  if (tileApiOpenState?.api === api) {
+    tileApiOpenState.view = view;
+    return true;
+  }
+  if (tileApiOpenState) restoreTileApiPicker();
+  const state = {
+    api,
+    view,
+    open: api.open,
+    openDescriptor: Object.getOwnPropertyDescriptor(api, "open")
+  };
+  state.openWrapper = function xjzlNativeTileConfig(id, event, ...rest) {
+    if (event != null || currentRutzView() !== state.view) return state.open.call(this, id, event, ...rest);
+    const scene = canvas?.scene;
+    const tile = scene?.tiles?.get?.(id);
+    if (!game?.user?.isGM || !scene || canvas.scene !== scene || tile?.parent?.id !== scene.id) return;
+    const sheet = tile.sheet;
+    if (typeof sheet?.render !== "function") {
+      ui?.notifications?.error?.("无法打开该图块的原生设置窗口。");
+      return;
+    }
+    const rendered = sheet.render({ force: true });
+    if (rendered?.catch) rendered.catch((error) => console.warn(`${MODULE_ID} | 打开原生 TileConfig 失败。`, error));
+    return rendered;
+  };
+  api.open = state.openWrapper;
+  tileApiOpenState = state;
+  return true;
+}
+
 /** 恢复 Rutz 的图块拾取 API，供场景卸载与模块停用时清理。 */
 export function restoreTileApiPicker() {
+  const openState = tileApiOpenState;
+  if (openState) {
+    if (openState.api.open === openState.openWrapper) restoreOwnMethod(openState.api, "open", openState.openDescriptor);
+    tileApiOpenState = null;
+  }
   const state = tileApiPickState;
   if (!state) return;
   if (state.api.at === state.atWrapper) restoreOwnMethod(state.api, "at", state.atDescriptor);
@@ -708,24 +794,34 @@ export function restoreTileApiPicker() {
 function installRayPicker(view, state) {
   const renderer = view.renderer;
   if (typeof renderer.pick !== "function" || typeof renderer._ray !== "function" || typeof renderer._pickCell !== "function") {
-    warnOnce("rutz-pick-interface", "Rutz 2.8.1 图块拾取接口不完整，立体道具绘制可用，但立体命中接入已停用。", null);
+    warnOnce("rutz-pick-interface", "Rutz 3.0.0 图块拾取接口不完整，立体道具绘制可用，但立体命中接入已停用。", null);
     return false;
   }
+  const getHouseMesh = (placement) => {
+    const meshes = placement.preview ? state.previewMeshes : state.meshes;
+    const cached = state.sceneId === canvas.scene?.id ? meshes.get(placement.id) : null;
+    // 拾取可能先于修改后的首帧，签名匹配后才能使用渲染缓存。
+    return cached && cached.signature === placementGeometrySignature(placement)
+      ? cached.vertices
+      : buildPropGeometry(placement);
+  };
   state.originalPick = renderer.pick;
   state.originalPickDescriptor = Object.getOwnPropertyDescriptor(renderer, "pick");
   state.pickWrapper = function xjzlDioramaPropsPick(px, py, options = {}, ...rest) {
     const nativeHit = state.originalPick.call(this, px, py, options, ...rest);
     if (!state.active || !view._tileOn || options.tokens === false || options.walls || ![null, "cell"].includes(nativeHit?.type ?? null)) return nativeHit;
     try {
+      const visibility = visionMode(this);
+      if (visibility.waitForSource) return nativeHit;
       const ray = this._ray(px, py);
       if (!ray) return nativeHit;
       const { o, d } = ray;
       const inv = d.map((axis) => 1 / axis);
       const terrain = this._pickCell(o, d, inv);
-      const placements = collectPlacements(this, view);
+      const placements = collectPlacements(this, view).filter((placement) => placementVisibleForPicking(this, placement, visibility));
       let nearest = null;
       for (const placement of placements) {
-        const distance = intersectPlacementRay(o, d, placement);
+        const distance = intersectPlacementRay(o, d, placement, getHouseMesh);
         if (!Number.isFinite(distance) || (Number.isFinite(terrain?.t) && distance > terrain.t + 1e-4)) continue;
         if (!nearest || distance < nearest.distance) nearest = { placement, distance };
       }
@@ -742,15 +838,19 @@ function installRayPicker(view, state) {
 }
 
 function installToolbarButton(view) {
-  if (view._xjzlPropButton?.isConnected || !view.body || typeof view._ibtn !== "function" || !game.user?.isGM) return;
-  const button = view._ibtn(view.body, "shapeRect", "立体道具", () => openPropBrowser(view), "xjzl-props-toolbar-button");
-  const icon = document.createElement("i");
-  icon.className = "fa-solid fa-boxes-stacked";
-  icon.setAttribute("aria-hidden", "true");
-  button.replaceChildren(icon);
-  button.setAttribute("aria-label", "立体道具预设与外观");
-  button.dataset.xjzlDioramaProps = "open-browser";
-  view._xjzlPropButton = button;
+  const api = game.modules?.get?.(RUTZ_MODULE_ID)?.api;
+  if (!view?.body || !game.user?.isGM || typeof api?.addPanelButton !== "function") return;
+  if (registeredPropPanelApi === api) return;
+  registeredPropPanelApi?.removePanelButton?.(PROP_PANEL_BUTTON_ID);
+  const registered = api.addPanelButton({
+    id: PROP_PANEL_BUTTON_ID,
+    svg: "<path d=\"M3 4h18v16H3zM7 8h10M7 12h10M7 16h6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+    label: "立体道具预设与外观",
+    gmOnly: true,
+    onClick: () => openPropBrowser(currentRutzView() ?? view),
+    onClose: () => closePropBrowser()
+  });
+  if (registered) registeredPropPanelApi = api;
 }
 
 function snapshotDrawState(gl, textureUnits = [6, 7, 8, 9]) {
@@ -813,7 +913,7 @@ function retainMaterialTextures(state, placements) {
 }
 
 /** 按需把可访问的 Foundry 图片资源上传到当前 Rutz WebGL 上下文。 */
-function materialTexture(state, path, sceneId) {
+function materialTexture(state, path) {
   if (!path) return null;
   const cached = state.textures.get(path);
   if (cached) return cached.texture;
@@ -881,17 +981,25 @@ function materialTexture(state, path, sceneId) {
       gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, unpackBuffer);
       gl.activeTexture(active);
     }
-    requestDioramaFrame(sceneId);
+    requestCurrentDioramaFrame(state);
   };
   image.onerror = () => {
     record.loading = false;
     if (state.released || state.textures.get(path) !== record) return;
     record.failed = true;
     warnOnce(`material:${path}`, `贴图「${path}」不可用，将使用图块分色回退。`);
-    requestDioramaFrame(sceneId);
+    requestCurrentDioramaFrame(state);
   };
   image.src = path;
   return null;
+}
+
+/** 异步材质完成后按当前视图场景刷新，避免沿用加载开始时的旧场景 ID。 */
+export function requestCurrentDioramaFrame(state) {
+  const view = game.modules?.get?.(RUTZ_MODULE_ID)?.api?.view;
+  const sceneId = canvas?.scene?.id;
+  if (!sceneId || view?.renderer !== state.renderer || state.released) return;
+  requestDioramaFrame(sceneId);
 }
 
 function preparePropFrame(renderer, view) {
@@ -929,66 +1037,170 @@ function scheduleWindFrame(state, sceneId) {
   }, 50);
 }
 
-/** 同一帧的主画面与投影共用批次，并按图块变换和外观缓存不变的模型网格。 */
-function propBatches(state, frame) {
-  if (frame.batches) return frame.batches;
+function materialBatchKey(placement) {
+  return `${placement.appearance.topTexture}\u0000${placement.appearance.sideTexture}`;
+}
+
+function placementGeometrySignature(placement) {
+  const { appearance } = placement;
+  return JSON.stringify([
+    placement.x, placement.z, placement.width, placement.depth, placement.height,
+    placement.baseY, placement.rotation, placement.alpha,
+    appearance.shape, appearance.bevel, appearance.footprintScale,
+    appearance.modelAspectRatio, appearance.topColor, appearance.sideColor,
+    placement.terrainOffsets, appearance.topTexture, appearance.sideTexture
+  ]);
+}
+
+function getPropBatch(state, batches, placement) {
+  const key = materialBatchKey(placement);
+  let batch = batches.get(key);
+  if (!batch) {
+    const topTexturePath = placement.appearance.topTexture;
+    const sideTexturePath = placement.appearance.sideTexture;
+    batch = {
+      key,
+      topTexturePath,
+      sideTexturePath,
+      members: new Set(),
+      resource: null,
+      vertexCount: 0,
+      vertices: null,
+      dirty: true,
+      uploadDirty: true
+    };
+    batches.set(key, batch);
+  }
+  materialTexture(state, batch.topTexturePath);
+  materialTexture(state, batch.sideTexturePath);
+  return batch;
+}
+
+function removeMeshFromBatch(meshes, batches, id) {
+  const mesh = meshes.get(id);
+  if (!mesh) return;
+  const batch = batches.get(mesh.batchKey);
+  if (batch) {
+    batch.members.delete(id);
+    batch.dirty = true;
+  }
+  meshes.delete(id);
+}
+
+function updateCachedMesh(state, meshes, batches, placement, sceneId) {
+  const batchKey = materialBatchKey(placement);
+  const signature = placementGeometrySignature(placement);
+  const previous = meshes.get(placement.id);
+  if (previous?.signature === signature && previous.batchKey === batchKey) return;
+  if (previous) removeMeshFromBatch(meshes, batches, placement.id);
+  const batch = getPropBatch(state, batches, placement, sceneId);
+  meshes.set(placement.id, { signature, batchKey, vertices: buildPropGeometry(placement) });
+  batch.members.add(placement.id);
+  batch.dirty = true;
+}
+
+function rebuildPropBatch(batch, meshes) {
+  if (!batch.dirty) return;
+  let length = 0;
+  for (const id of batch.members) length += meshes.get(id)?.vertices.length ?? 0;
+  batch.vertices = new Float32Array(length);
+  let offset = 0;
+  for (const id of batch.members) {
+    const vertices = meshes.get(id)?.vertices;
+    if (!vertices) continue;
+    batch.vertices.set(vertices, offset);
+    offset += vertices.length;
+  }
+  batch.vertexCount = batch.vertices.length / 11;
+  batch.dirty = false;
+  batch.uploadDirty = true;
+}
+
+function pruneEmptyPropBatches(state, batches) {
+  for (const [key, batch] of batches) {
+    if (batch.members.size) continue;
+    if (!state.renderer.gl.isContextLost?.()) releaseVertexResource(state.renderer.gl, batch.resource);
+    batches.delete(key);
+  }
+}
+
+/** 只重算变更 Tile 所在的材质批次；Rutz 拖动记录进入独立的临时缓存。 */
+function syncPropBatches(state, frame) {
+  if (frame.deferred) return;
+  const sceneId = canvas?.scene?.id ?? null;
+  if (state.sceneId !== sceneId) {
+    for (const id of state.meshes.keys()) removeMeshFromBatch(state.meshes, state.staticBatches, id);
+    for (const id of state.previewMeshes.keys()) removeMeshFromBatch(state.previewMeshes, state.previewBatches, id);
+    state.shadowSignature = "";
+    state.sceneId = sceneId;
+    pruneEmptyPropBatches(state, state.staticBatches);
+    pruneEmptyPropBatches(state, state.previewBatches);
+  }
+
   const { placements } = frame;
   retainMaterialTextures(state, placements);
-  const batches = new Map();
-  const activeIds = new Set();
+  const activeStatic = new Set();
+  const activePreview = new Set();
   for (const placement of placements) {
-    activeIds.add(placement.id);
-    const topPath = placement.appearance.topTexture;
-    const sidePath = placement.appearance.sideTexture;
-    const key = `${topPath}\u0000${sidePath}`;
-    let batch = batches.get(key);
-    if (!batch) {
-      batch = {
-        topTexture: materialTexture(state, topPath, canvas.scene?.id),
-        sideTexture: materialTexture(state, sidePath, canvas.scene?.id),
-        meshes: [], vertexCount: 0
-      };
-      batches.set(key, batch);
+    if (placement.preview) {
+      activePreview.add(placement.id);
+      updateCachedMesh(state, state.previewMeshes, state.previewBatches, placement, sceneId);
+    } else {
+      activeStatic.add(placement.id);
+      updateCachedMesh(state, state.meshes, state.staticBatches, placement, sceneId);
     }
-    const signature = JSON.stringify([
-      placement.x, placement.z, placement.width, placement.depth, placement.height,
-      placement.baseY, placement.rotation, placement.alpha,
-      placement.appearance.shape, placement.appearance.bevel, placement.appearance.footprintScale,
-      placement.appearance.modelAspectRatio, placement.appearance.topColor, placement.appearance.sideColor,
-      placement.terrainOffsets, topPath, sidePath
-    ]);
-    let cached = state.meshes.get(placement.id);
-    if (!cached || cached.signature !== signature) {
-      cached = { signature, vertices: buildPropGeometry(placement) };
-      state.meshes.set(placement.id, cached);
+  }
+  for (const id of state.meshes.keys()) if (!activeStatic.has(id)) removeMeshFromBatch(state.meshes, state.staticBatches, id);
+  for (const id of state.previewMeshes.keys()) if (!activePreview.has(id)) removeMeshFromBatch(state.previewMeshes, state.previewBatches, id);
+  pruneEmptyPropBatches(state, state.staticBatches);
+  pruneEmptyPropBatches(state, state.previewBatches);
+}
+
+function uploadPropBatch(state, batch, meshes, usage) {
+  rebuildPropBatch(batch, meshes);
+  if (!batch.vertexCount) return false;
+  const gl = state.renderer.gl;
+  if (!batch.resource) batch.resource = createVertexResource(gl);
+  if (batch.uploadDirty) {
+    gl.bindVertexArray(batch.resource.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, batch.resource.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, batch.vertices, usage);
+    // 重新合批时从各 Tile 的网格重建，上传完成后无需保留合并副本。
+    batch.vertices = null;
+    batch.uploadDirty = false;
+  }
+  return true;
+}
+
+function drawPropBatches(state) {
+  const gl = state.renderer.gl;
+  for (const [batches, meshes, usage] of [
+    [state.staticBatches, state.meshes, gl.STATIC_DRAW],
+    [state.previewBatches, state.previewMeshes, gl.DYNAMIC_DRAW]
+  ]) {
+    for (const batch of batches.values()) {
+      if (!uploadPropBatch(state, batch, meshes, usage)) continue;
+      gl.bindVertexArray(batch.resource.vao);
+      gl.activeTexture(gl.TEXTURE7);
+      gl.bindTexture(gl.TEXTURE_2D, state.textures.get(batch.topTexturePath)?.texture ?? null);
+      gl.activeTexture(gl.TEXTURE8);
+      gl.bindTexture(gl.TEXTURE_2D, state.textures.get(batch.sideTexturePath)?.texture ?? null);
+      gl.uniform1f(state.uniforms.topTextureOn, state.textures.get(batch.topTexturePath)?.texture ? 1 : 0);
+      gl.uniform1f(state.uniforms.sideTextureOn, state.textures.get(batch.sideTexturePath)?.texture ? 1 : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, batch.vertexCount);
     }
-    const mesh = cached.vertices;
-    batch.vertexCount += mesh.length / 11;
-    batch.meshes.push(mesh);
   }
-  for (const id of state.meshes.keys()) if (!activeIds.has(id)) state.meshes.delete(id);
-  for (const batch of batches.values()) {
-    if (!batch.vertexCount) continue;
-    batch.vertices = new Float32Array(batch.vertexCount * 11);
-    let offset = 0;
-    for (const mesh of batch.meshes) { batch.vertices.set(mesh, offset); offset += mesh.length; }
-  }
-  frame.batches = batches;
-  return batches;
 }
 
 function drawPropPass(state, renderer, vp, frame, { depthOnly = false, receiveShadow = false } = {}) {
+  if (!state.staticBatches.size && !state.previewBatches.size) return;
   const gl = renderer.gl;
   const target = depthOnly ? renderer.shadowFbo : renderer.rt?.fbo;
   if (frame.deferred || !target || gl.getParameter(gl.FRAMEBUFFER_BINDING) !== target || !vp) return;
-  const batches = propBatches(state, frame);
-  if (!batches.size) return;
   const { vision } = frame;
   let saved = null;
   try {
     saved = snapshotDrawState(gl);
-    gl.bindVertexArray(state.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, state.buffer);
     gl.useProgram(state.program);
     gl.uniformMatrix4fv(state.uniforms.vp, false, vp);
     if (receiveShadow) gl.uniformMatrix4fv(state.uniforms.lightVp, false, frame.light.vp);
@@ -1021,17 +1233,7 @@ function drawPropPass(state, renderer, vp, frame, { depthOnly = false, receiveSh
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       drawContactShadows(state, frame.placements, receiveShadow);
     }
-    for (const batch of batches.values()) {
-      if (!batch.vertexCount) continue;
-      gl.bufferData(gl.ARRAY_BUFFER, batch.vertices, gl.DYNAMIC_DRAW);
-      gl.activeTexture(gl.TEXTURE7);
-      gl.bindTexture(gl.TEXTURE_2D, batch.topTexture);
-      gl.activeTexture(gl.TEXTURE8);
-      gl.bindTexture(gl.TEXTURE_2D, batch.sideTexture);
-      gl.uniform1f(state.uniforms.topTextureOn, batch.topTexture ? 1 : 0);
-      gl.uniform1f(state.uniforms.sideTextureOn, batch.sideTexture ? 1 : 0);
-      gl.drawArrays(gl.TRIANGLES, 0, batch.vertexCount);
-    }
+    drawPropBatches(state);
   } finally {
     if (saved) restoreDrawState(gl, saved);
   }
@@ -1041,6 +1243,19 @@ function drawContactShadows(state, placements, receiveShadow) {
   const { renderer: { gl }, uniforms } = state;
   const strength = receiveShadow ? 0.65 : 1;
   // 接触阴影贴着地形绘制，沿用迷雾和深度测试，但不能挡住稍后绘制的桌脚、角色等物件。
+  const shadows = [];
+  let vertexCount = 0;
+  for (const placement of placements) {
+    const shadow = buildPropContactShadow({ ...placement, alpha: placement.alpha * strength }, placement.groundY);
+    if (!shadow?.length) continue;
+    shadows.push(shadow);
+    vertexCount += shadow.length / 11;
+  }
+  if (!vertexCount) return;
+  const vertices = new Float32Array(vertexCount * 11);
+  let offset = 0;
+  for (const shadow of shadows) { vertices.set(shadow, offset); offset += shadow.length; }
+  state.contactShadowResource ??= createVertexResource(gl);
   gl.depthMask(false);
   gl.uniform1f(uniforms.shadowOn, 0);
   gl.uniform1f(uniforms.topTextureOn, 0);
@@ -1049,12 +1264,10 @@ function drawContactShadows(state, placements, receiveShadow) {
   gl.bindTexture(gl.TEXTURE_2D, null);
   gl.activeTexture(gl.TEXTURE8);
   gl.bindTexture(gl.TEXTURE_2D, null);
-  for (const placement of placements) {
-    const shadow = buildPropContactShadow({ ...placement, alpha: placement.alpha * strength }, placement.groundY);
-    if (!shadow?.length) continue;
-    gl.bufferData(gl.ARRAY_BUFFER, shadow, gl.DYNAMIC_DRAW);
-    gl.drawArrays(gl.TRIANGLES, 0, shadow.length / 11);
-  }
+  gl.bindVertexArray(state.contactShadowResource.vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, state.contactShadowResource.buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
+  gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
   gl.depthMask(true);
   gl.uniform1f(uniforms.shadowOn, receiveShadow ? 1 : 0);
 }
@@ -1062,6 +1275,7 @@ function drawContactShadows(state, placements, receiveShadow) {
 /** 在主画面绘制接触阴影和道具，斜视时采样本帧的 Rutz 投影图。 */
 function drawPlacements(state, renderer, cam, view) {
   const frame = state.frame ?? preparePropFrame(renderer, view);
+  if (!state.frame) syncPropBatches(state, frame);
   const animatingTree = !frame.deferred && frame.windStrength > 0
     && frame.placements.some((placement) => isTreeShape(placement.appearance.shape));
   if (animatingTree) scheduleWindFrame(state, canvas?.scene?.id);
@@ -1081,7 +1295,7 @@ function syncShadowCasters(renderer, state, placements) {
   state.shadowSignature = signature;
 }
 
-/** 经 Rutz 2.8.1 的光源与深度入口共享原生投影图，接口有误时保留普通道具绘制。 */
+/** 经 Rutz 3.0.0 的光源与深度入口共享原生投影图，接口有误时保留普通道具绘制。 */
 function installShadowHooks(renderer, state, view) {
   if (typeof renderer._light !== "function" || typeof renderer._drawStandees !== "function"
     || !renderer.shadowFbo || !renderer.shadowTex || !Number.isFinite(renderer.shadowVersion)) return;
@@ -1094,6 +1308,7 @@ function installShadowHooks(renderer, state, view) {
     if (state.shadowFailed) return light;
     try {
       state.frame = state.active ? { ...preparePropFrame(this, view), light } : null;
+      if (state.frame) syncPropBatches(state, state.frame);
       syncShadowCasters(this, state, state.frame?.placements ?? []);
     } catch (error) {
       state.shadowFailed = true;
@@ -1147,14 +1362,18 @@ function releaseRenderer(renderer, state) {
   const gl = renderer.gl;
   if (!gl?.isContextLost?.()) {
     if (state.program) gl.deleteProgram(state.program);
-    if (state.buffer) gl.deleteBuffer(state.buffer);
-    if (state.vao) gl.deleteVertexArray(state.vao);
+    for (const batch of state.staticBatches.values()) releaseVertexResource(gl, batch.resource);
+    for (const batch of state.previewBatches.values()) releaseVertexResource(gl, batch.resource);
+    releaseVertexResource(gl, state.contactShadowResource);
     for (const record of state.textures.values()) {
       if (record.texture) gl.deleteTexture(record.texture);
     }
   }
   state.textures.clear();
   state.meshes.clear();
+  state.previewMeshes.clear();
+  state.staticBatches.clear();
+  state.previewBatches.clear();
   if (renderer._drawAreas === state.drawWrapper) restoreOwnMethod(renderer, "_drawAreas", state.originalDrawDescriptor);
   if (state.standeeLayoutWrapper && renderer._standeeLayout === state.standeeLayoutWrapper) restoreOwnMethod(renderer, "_standeeLayout", state.standeeLayoutDescriptor);
   if (state.lightWrapper && renderer._light === state.lightWrapper) restoreOwnMethod(renderer, "_light", state.lightDescriptor);
@@ -1175,12 +1394,14 @@ export function installDioramaAdapter(view) {
   const renderer = view?.renderer;
   if (!renderer) return false;
   if (rendererStates.has(renderer)) {
+    const state = rendererStates.get(renderer);
+    state.view = view;
     installTileApiPicker(view);
     installToolbarButton(view);
     return true;
   }
   if (typeof renderer._drawAreas !== "function" || typeof renderer._standeeLayout !== "function" || typeof renderer.topAt !== "function" || typeof renderer.destroy !== "function" || !renderer.gl || !renderer.canvas) {
-    warnOnce("rutz-interface", "Rutz 私有绘制接口与 2.8.1 基线不符，立体道具绘制已停用。");
+    warnOnce("rutz-interface", "Rutz 3.0.0 私有绘制接口不完整，立体道具绘制已停用。");
     return false;
   }
 
@@ -1199,6 +1420,11 @@ export function installDioramaAdapter(view) {
     windTimer: null,
     materialRevision: 0,
     meshes: new Map(),
+    previewMeshes: new Map(),
+    staticBatches: new Map(),
+    previewBatches: new Map(),
+    contactShadowResource: null,
+    sceneId: null,
     shadowSignature: "",
     originalDraw: renderer._drawAreas,
     originalDrawDescriptor: Object.getOwnPropertyDescriptor(renderer, "_drawAreas"),

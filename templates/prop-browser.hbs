@@ -41,7 +41,7 @@
           {{#each rockSizes}}<option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
         </select></label>
         {{else}}
-        <span class="xjzl-prop-footprint">单击占地 {{placementFootprint}}</span>
+        <span class="xjzl-prop-footprint">{{#if isNativeModelPreset}}{{placementFootprint}}{{else}}单击占地 {{placementFootprint}}{{/if}}</span>
         {{/if}}
       </div>
       {{/if}}
@@ -186,6 +186,7 @@
     </div>
 
     <section class="xjzl-prop-editor">
+      {{#if appearanceEditHint}}<p class="xjzl-prop-mode-note">{{appearanceEditHint}}</p>{{/if}}
       <div class="xjzl-prop-editor-head">
         <h2>材质与高度</h2>
         <label class="xjzl-prop-toggle"><input type="checkbox" name="enabled" {{#if enabled}}checked{{/if}}><span>启用立体道具</span></label>

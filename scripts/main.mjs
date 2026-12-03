@@ -1,7 +1,7 @@
 import { checkRutzCompatibility, disableTile, enableTile, MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
 import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from "./diorama-adapter.mjs";
 import { initDioramaCompat } from "./diorama-compat.mjs";
-import { cancelPropPlacement, installPropBrowser, openPropBrowser } from "./prop-browser.mjs";
+import { cancelPropPlacement, closePropBrowser, installPropBrowser, openPropBrowser } from "./prop-browser.mjs";
 
 initDioramaCompat();
 installPropBrowser();
@@ -27,9 +27,7 @@ Hooks.on("rutzTurnMarkerPause", (source, paused) => {
   if (paused) installCurrentView();
   else {
     const view = currentView();
-    queueMicrotask(() => {
-      if (view && currentView() !== view) cancelPropPlacement(view);
-    });
+    closePropBrowser(view);
   }
 });
 

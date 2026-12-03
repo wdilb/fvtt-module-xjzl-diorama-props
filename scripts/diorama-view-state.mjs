@@ -1,9 +1,9 @@
 const RUTZ_MODULE_ID = "rutz-diorama";
 
-/** 第一阶段系统与 FXMaster 适配所针对的 Rutz 版本。 */
+/** 本模组支持的 Rutz Diorama 版本。 */
 export const TARGET_RUTZ_VERSION = "3.0.0";
 
-/** 判断当前 Rutz 是否满足第一阶段系统和 FXMaster 的独立兼容条件。 */
+/** 判断已启用的 Rutz 是否符合目标版本。 */
 export function isRutz3Compatible(module = globalThis.game?.modules?.get?.(RUTZ_MODULE_ID)) {
   return Boolean(module?.active && module.version === TARGET_RUTZ_VERSION);
 }

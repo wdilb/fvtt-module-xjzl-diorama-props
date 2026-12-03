@@ -1,8 +1,8 @@
 {
   "id": "xjzl-diorama-props",
   "title": "侠界之旅 · Diorama 战术视图扩展",
-  "description": "为 Rutz 的 2.5D 战术视图添加立体道具和可选的 FXMaster 增强。侠界之旅战术适配需要包含客户端视图接口 v1 的系统构建。",
-  "version": "1.0.0",
+  "description": "为 Rutz 的 2.5D 战术视图提供程序化和原生 GLB 道具，以及可选的侠界之旅战术适配与 FXMaster 增强。",
+  "version": "1.1.0",
   "url": "https://github.com/wdilb/fvtt-module-xjzl-diorama-props",
   "readme": "README.md",
   "languages": [
@@ -34,9 +34,9 @@
         "type": "system",
         "manifest": "https://raw.githubusercontent.com/wdilb/fvtt-system-xjzl-system/master/system.json",
         "compatibility": {
-          "minimum": "2.0.9"
+          "minimum": "2.1.0"
         },
-        "reason": "侠界之旅战术适配需要客户端视图接口 v1。2.0.9 发布包早于该接口，请使用包含系统提交 8861fbd 的构建。"
+        "reason": "启用侠界之旅战术视图适配。"
       }
     ]
   },
