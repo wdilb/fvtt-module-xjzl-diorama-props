@@ -59,6 +59,28 @@ const HOUSE_PRESETS = [
   });
 });
 
+const GATE_PRESETS = [
+  { id: "courtyard-gate", name: "青瓦朱门", width: 6.8, depth: 2.2, height: 3.75 },
+  { id: "memorial-paifang", name: "三间牌坊", width: 6.3, depth: 1.6, height: 4.5 }
+].map(({ id, name, width, depth, height }) => {
+  const root = `modules/${MODULE_ID}/resource`;
+  const modelPreview = `${root}/presets/${id}-model.png`;
+  return Object.freeze({
+    id, name, modelPreview, catalogImage: modelPreview, preserveProgrammaticDraft: true,
+    topView: `${root}/presets/${id}-top-view.png`,
+    footprint: Object.freeze({ width: Math.ceil(width), depth: Math.ceil(depth) }),
+    glbAsset: Object.freeze({
+      src: `${root}/presets/${id}.glb`,
+      dimensions: Object.freeze({ width, depth, height })
+    }),
+    appearance: Object.freeze(normalizeAppearance({
+      ...DEFAULT_APPEARANCE, height,
+      topTexture: `${root}/materials/chinese-gates-atlas.png`,
+      sideTexture: `${root}/materials/chinese-gates-atlas.png`
+    }))
+  });
+});
+
 const BASE_PRESETS = Object.freeze([
   Object.freeze({
     id: "ironbound-crate",
@@ -315,12 +337,13 @@ export const BUILTIN_PRESETS = Object.freeze([
     src: `modules/${MODULE_ID}/resource/presets/stone-lantern.glb`,
     dimensions: Object.freeze({ width: 0.74, depth: 0.74, height: 1.05 })
   })),
-  ...HOUSE_PRESETS
+  ...HOUSE_PRESETS,
+  ...GATE_PRESETS
 ]);
 
 /** 内置目录的单条预设入口与可选款式分组。 */
 export const BUILTIN_GROUPS = [
-  { id: "buildings", name: "建筑", presets: HOUSE_PRESETS.map(({ id }) => id) },
+  { id: "buildings", name: "建筑", presets: [...HOUSE_PRESETS, ...GATE_PRESETS].map(({ id }) => id) },
   { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench"] },
   { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
   { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
@@ -788,7 +811,7 @@ function appClass() {
       });
       const previewTopView = preset?.topView || selectedTile?.texture?.src || "";
       const appearance = normalizeAppearance(this.draft);
-      const house = isHouseShape(appearance.shape) ? presetById.get(appearance.shape) : null;
+      const house = !preset?.glbAsset && isHouseShape(appearance.shape) ? presetById.get(appearance.shape) : null;
       const compatibility = checkRutzCompatibility();
       return {
         ...context,
@@ -807,6 +830,7 @@ function appClass() {
         })),
         appearance,
         isHouse: Boolean(house),
+        previewModel: preset?.modelPreview ?? house?.modelPreview ?? "",
         previewHouse: house?.modelPreview ?? "",
         isSealedJar: appearance.shape === "sealed-jar",
         isStoneCoffin: appearance.shape === "stone-coffin",
@@ -922,13 +946,17 @@ function appClass() {
     choosePreset(key) {
       const preset = findPreset(key, this.rockSize);
       if (!preset) return;
+      const appearanceDraft = preset.preserveProgrammaticDraft
+        ? (this.element?.querySelector('[name="shape"]') ? this.readDraft() : this.draft)
+        : normalizeAppearance(preset.appearance);
       if (preset.isBuiltin) {
         const group = BUILTIN_GROUPS.find((entry) => entry.presets.includes(preset.id));
         this.groupChoices.set(group.id, preset.id);
       }
       this.selectedPresetKey = key;
-      this.draft = normalizeAppearance(preset.appearance);
-      this.enabled = true;
+      // 固定 GLB 不使用程序化外观；保留编辑中的草稿，避免应用/保存时写入 GLB 的贴图路径。
+      this.draft = appearanceDraft;
+      if (!preset.glbAsset) this.enabled = true;
       this.status = "";
       this.render({ force: true });
     }
@@ -1015,7 +1043,7 @@ function appClass() {
         return;
       }
       const appearance = this.readDraft();
-      if (!this.enabled) {
+      if (!preset.glbAsset && !this.enabled) {
         ui.notifications.warn("新建立体图块需要启用立体外观。");
         return;
       }

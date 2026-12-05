@@ -36,6 +36,12 @@ function arrayBounds(values, width) {
   });
 }
 
+function imageCacheKey(material, index) {
+  if (material.imageKey !== undefined) return `key:${String(material.imageKey)}`;
+  if (material.imagePath) return `path:${material.imagePath}`;
+  return `material:${index}`;
+}
+
 /**
  * 将已分组的三角网格和原创贴图打包成 Rutz 可读取的 GLB 2.0 文件。
  * 材质数组下标必须与 primitive.material 一致；贴图以 PNG/JPEG 原样嵌入。
@@ -48,24 +54,27 @@ export async function encodeGlbAsset({ assetName, generator, materials, primitiv
   const textures = [];
   const imageTextures = new Map();
 
-  for (const material of materials) {
-    if (!material.imagePath || imageTextures.has(material.imagePath)) continue;
-    const bytes = await readFile(material.imagePath);
+  for (const [materialIndex, material] of materials.entries()) {
+    const imageKey = imageCacheKey(material, materialIndex);
+    if ((!material.imagePath && !material.imageBytes) || imageTextures.has(imageKey)) continue;
+    const bytes = material.imageBytes ?? await readFile(material.imagePath);
     const imageView = appendBytes(binary, bufferViews, bytes);
     const imageIndex = images.push({
-      name: material.imageName ?? material.imagePath.split(/[\\/]/).at(-1),
-      mimeType: material.mimeType ?? (material.imagePath.toLowerCase().endsWith(".jpg") ? "image/jpeg" : "image/png"),
+      name: material.imageName ?? material.imagePath?.split(/[\\/]/).at(-1) ?? `${material.name}.png`,
+      mimeType: material.mimeType ?? (material.imagePath?.toLowerCase().endsWith(".jpg") ? "image/jpeg" : "image/png"),
       bufferView: imageView
     }) - 1;
     const textureIndex = textures.push({ sampler: 0, source: imageIndex }) - 1;
-    imageTextures.set(material.imagePath, textureIndex);
+    imageTextures.set(imageKey, textureIndex);
   }
 
-  const gltfMaterials = materials.map((material) => ({
+  const gltfMaterials = materials.map((material, materialIndex) => ({
     name: material.name,
     pbrMetallicRoughness: {
       baseColorFactor: material.baseColorFactor ?? [1, 1, 1, 1],
-      ...(material.imagePath ? { baseColorTexture: { index: imageTextures.get(material.imagePath) } } : {}),
+      ...((material.imagePath || material.imageBytes) ? {
+        baseColorTexture: { index: imageTextures.get(imageCacheKey(material, materialIndex)) }
+      } : {}),
       metallicFactor: 0,
       roughnessFactor: 1
     },

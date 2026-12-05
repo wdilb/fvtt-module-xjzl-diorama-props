@@ -20,7 +20,7 @@ async function withGlobalsAsync(values, callback) {
 }
 
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 23);
+  assert.equal(BUILTIN_PRESETS.length, 25);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -122,7 +122,8 @@ test("通过 GLB 预设摆放原生模型 Tile，程序化预设仍写入原有�
   const jar = BUILTIN_PRESETS.find(({ id }) => id === "sealed-wine-jar");
   const scene = { levels: { size: 2 } };
   const level = { id: "upper-floor", elevation: { bottom: 15 } };
-  for (const preset of [lantern, jar]) {
+  const gates = ["courtyard-gate", "memorial-paifang"].map((id) => BUILTIN_PRESETS.find((entry) => entry.id === id));
+  for (const preset of [lantern, jar, ...gates]) {
     const data = buildPresetTileCreateData({
       preset, appearance: preset.appearance, center: { x: 405, y: 275 }, gridSize: 100,
       bounds: { width: 1, height: 1 }, level, scene
@@ -730,7 +731,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     const browserContext = await app._prepareContext({});
     assert.equal(browserContext.groups.length, 11, "新增两款 GLB 道具各自占用一个名称入口");
     assert.deepEqual(browserContext.variants.map(({ id }) => id), [
-      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion"
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang"
     ]);
     app.chooseGroup("furniture");
     app.choosePreset("builtin:wooden-long-table");
@@ -738,6 +739,18 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(table.placementFootprint, "3 × 2 格");
     assert.equal(table.appearance.modelAspectRatio, 2);
     assert.ok(table.hasLongTable);
+    app.choosePreset("builtin:sealed-wine-jar");
+    const jar = await app._prepareContext({});
+    assert.equal(jar.appearance.shape, "sealed-jar");
+    assert.equal(jar.appearance.height, 0.81);
+    assert.match(jar.appearance.topTexture, /sealed-wine-jar-top\.png$/);
+    assert.ok(jar.isSealedJar, "封泥酒坛应切换到自己的程序化示意");
+    app.choosePreset("builtin:stone-lantern");
+    const lantern = await app._prepareContext({});
+    assert.equal(lantern.appearance.shape, "stone-lantern");
+    assert.equal(lantern.appearance.height, 1.05);
+    assert.match(lantern.appearance.topTexture, /stone-lantern-top\.png$/);
+    assert.ok(lantern.isStoneLantern, "青石灯笼应切换到自己的程序化示意");
 
     app.chooseGroup("rocks");
     controls.height.value = "0.8";
@@ -775,7 +788,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(buildings.previewName, "白墙瓦房");
     assert.equal(buildings.placementFootprint, "3 × 2 格");
     assert.deepEqual(buildings.variants.map(({ id }) => id), [
-      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion"
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang"
     ]);
     assert.match(buildings.groups.find(({ selected }) => selected).image, /plaster-house-facade\.png$/);
     for (const [id, size] of [["timber-house", [300, 200]], ["vermillion-manor", [300, 200]], ["jade-pavilion", [200, 200]]]) {
@@ -801,6 +814,40 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       assert.equal(previewData.texture.fit, "contain");
       assert.deepEqual(previewData.levels, ["level-1"]);
     }
+    for (const [id, size] of [
+      ["sealed-wine-jar", [72, 72]], ["stone-lantern", [74, 74]],
+      ["courtyard-gate", [680, 220]], ["memorial-paifang", [630, 160]]
+    ]) {
+      controls.enabled.checked = false;
+      app.enabled = false;
+      app.choosePreset(`builtin:${id}`);
+      const gate = await app._prepareContext({});
+      assert.equal(gate.isNativeModelPreset, true);
+      assert.equal(gate.enabled, false, "GLB 摆放不依赖程序化道具开关");
+      if (["courtyard-gate", "memorial-paifang"].includes(id)) {
+        assert.equal(gate.isHouse, false);
+        assert.equal(gate.appearance.shape, "jade-pavilion", "切换到门式 GLB 时应保留原有程序化草稿");
+      } else if (id === "sealed-wine-jar") assert.equal(gate.appearance.shape, "sealed-jar");
+      else assert.equal(gate.appearance.shape, "stone-lantern");
+      if (["courtyard-gate", "memorial-paifang"].includes(id)) {
+        assert.ok(gate.previewModel.endsWith(`/${id}-model.png`));
+        assert.match(gate.groups.find(({ selected }) => selected).image, new RegExp(`${id}-model\\.png$`));
+      } else assert.equal(id === "sealed-wine-jar" ? gate.isSealedJar : gate.isStoneLantern, true);
+      await app.place();
+      await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
+      await windowListeners.get("pointerup")(pointerEvent("pointerup", 40, 60));
+      assert.deepEqual([previewData.width, previewData.height], size);
+      assert.equal(previewData.flags[MODULE_ID], undefined, "GLB 摆放不写程序化外观 flags");
+      assert.ok(previewData.flags[RUTZ_MODULE_ID].model.endsWith(`/${id}.glb`));
+      assert.equal(previewData.texture.src, gate.previewTopView);
+      controls.enabled.checked = true;
+      app.enabled = true;
+    }
+    app.choosePreset("builtin:wooden-square-table");
+    controls.enabled.checked = false;
+    app.enabled = false;
+    await app.place();
+    assert.equal(windowListeners.has("pointerdown"), false, "程序化预设关闭开关时仍应拦截摆放");
     cancelPropPlacement(view);
   });
 

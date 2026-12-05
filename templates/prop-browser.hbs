@@ -53,9 +53,9 @@
           </div>
         </div>
         <div class="xjzl-prop-preview-item">
-          <span class="xjzl-prop-preview-label">{{#if isHouse}}默认立体外观{{else}}立体轮廓示意{{/if}}</span>
-          {{#if isHouse}}
-          <div class="xjzl-prop-topview"><img src="{{previewHouse}}" alt="{{previewName}} 的默认立体外观"></div>
+          <span class="xjzl-prop-preview-label">{{#if previewModel}}默认立体外观{{else}}立体轮廓示意{{/if}}</span>
+          {{#if previewModel}}
+          <div class="xjzl-prop-topview"><img src="{{previewModel}}" alt="{{previewName}} 的默认立体外观"></div>
           {{else if isSealedJar}}
           <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
             style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
