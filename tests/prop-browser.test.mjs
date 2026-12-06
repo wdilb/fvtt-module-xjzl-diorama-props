@@ -106,15 +106,18 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
   }
 });
 
-test("首批 GLB 道具以名称直接出现，目录没有重复入口", () => {
+test("单体道具归入其他摆件，目录缩略图选择覆盖全部摆件", () => {
   for (const id of ["stone-lantern", "sealed-wine-jar"]) {
     const preset = BUILTIN_PRESETS.find((entry) => entry.id === id);
     const groups = BUILTIN_GROUPS.filter((group) => group.presets.includes(id));
     assert.equal(groups.length, 1);
-    assert.equal(groups[0].name, preset.name);
-    assert.deepEqual(groups[0].presets, [id]);
+    assert.equal(groups[0].id, "decor");
+    assert.ok(preset.topView, `${preset.name} 应提供款式缩略图`);
   }
-  assert.deepEqual(BUILTIN_GROUPS.find((group) => group.id === "decor").presets, ["ironbound-crate"]);
+  assert.deepEqual(BUILTIN_GROUPS.find((group) => group.id === "decor").presets, [
+    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern"
+  ]);
+  assert.equal(BUILTIN_GROUPS.length, 6);
 });
 
 test("通过 GLB 预设摆放原生模型 Tile，程序化预设仍写入原有外观 flags", () => {
@@ -534,9 +537,36 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     }
   };
   class ApplicationV2 {
-    constructor() { app = this; this.element = element; this.rendered = false; }
-    render() { this.rendered = true; return this; }
-    async close() { this.rendered = false; await this._preClose({}); }
+    static RENDER_STATES = { NONE: 0, RENDERING: 1, RENDERED: 2, CLOSING: -2, CLOSED: -1 };
+    static deferNextPickerRender = false;
+    constructor() { app = this; this.element = element; this.rendered = false; this.state = ApplicationV2.RENDER_STATES.NONE; }
+    render() {
+      this.state = ApplicationV2.RENDER_STATES.RENDERING;
+      if (this.selectorMode && ApplicationV2.deferNextPickerRender) {
+        ApplicationV2.deferNextPickerRender = false;
+        this.renderPromise = new Promise((resolve) => {
+          this.finishRender = () => {
+            this.rendered = true;
+            this.state = ApplicationV2.RENDER_STATES.RENDERED;
+            resolve(this);
+          };
+        });
+        return this.renderPromise;
+      }
+      this.rendered = true;
+      this.state = ApplicationV2.RENDER_STATES.RENDERED;
+      this.renderPromise = Promise.resolve(this);
+      return this.renderPromise;
+    }
+    async close() {
+      await this.renderPromise;
+      this.rendered = false;
+      this.state = ApplicationV2.RENDER_STATES.CLOSING;
+      const options = {};
+      await this._preClose(options);
+      this.state = ApplicationV2.RENDER_STATES.CLOSED;
+      this.lastCloseOptions = options;
+    }
     bringToFront() { frontCalls++; }
     async _preClose() {}
     async _prepareContext() { return {}; }
@@ -623,7 +653,9 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     await firstApply;
     assert.equal(applyButton.disabled, false);
     assert.equal(applyButton.attributes.has("aria-busy"), false);
-    await app._preClose({});
+    const mainCloseOptions = {};
+    await app._preClose(mainCloseOptions);
+    assert.equal(mainCloseOptions.animate, undefined, "主面板应保留 Foundry 默认关闭动画");
 
     canvas.tiles.controlled = [];
     let previewData = null;
@@ -729,7 +761,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
 
     assert.equal(openPropBrowser(view), true);
     const browserContext = await app._prepareContext({});
-    assert.equal(browserContext.groups.length, 11, "新增两款 GLB 道具各自占用一个名称入口");
+    assert.equal(browserContext.groups.length, 6, "单体道具合并进其他摆件后不再占用独立分类");
     assert.deepEqual(browserContext.variants.map(({ id }) => id), [
       "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang"
     ]);
@@ -751,6 +783,10 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(lantern.appearance.height, 1.05);
     assert.match(lantern.appearance.topTexture, /stone-lantern-top\.png$/);
     assert.ok(lantern.isStoneLantern, "青石灯笼应切换到自己的程序化示意");
+    assert.deepEqual(lantern.variants.map(({ id }) => id), [
+      "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern"
+    ]);
+    assert.ok(lantern.variants.every(({ topView }) => topView), "摆件款式选择应展示缩略图");
 
     app.chooseGroup("rocks");
     controls.height.value = "0.8";
@@ -849,6 +885,34 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     await app.place();
     assert.equal(windowListeners.has("pointerdown"), false, "程序化预设关闭开关时仍应拦截摆放");
     cancelPropPlacement(view);
+
+    const mainBrowser = app;
+    mainBrowser.openPresetSelector();
+    const picker = app;
+    assert.equal(picker.selectorMode, true);
+    assert.equal((await picker._prepareContext({})).isPresetSelector, true);
+    picker.chooseGroup("decor");
+    picker.choosePreset("builtin:stone-lantern");
+    await picker.confirmPresetSelection();
+    assert.equal(mainBrowser.selectedPresetKey, "builtin:stone-lantern");
+    assert.equal(picker.rendered, false, "确认后关闭独立选择窗口");
+    assert.equal(picker.lastCloseOptions.animate, false, "独立选择窗口关闭时跳过收缩动画");
+
+    ApplicationV2.deferNextPickerRender = true;
+    mainBrowser.openPresetSelector();
+    const pendingPickerClose = app;
+    assert.equal(pendingPickerClose.state, ApplicationV2.RENDER_STATES.RENDERING);
+    mainBrowser.openPresetSelector();
+    assert.equal(app, pendingPickerClose, "选择器渲染中再次点击时复用原窗口");
+    const parentCloseOptions = {};
+    let parentClosed = false;
+    const parentClose = mainBrowser._preClose(parentCloseOptions).then(() => { parentClosed = true; });
+    await Promise.resolve();
+    assert.equal(parentClosed, false, "父窗口应等待选择器完成关闭");
+    pendingPickerClose.finishRender();
+    await parentClose;
+    assert.equal(pendingPickerClose.state, ApplicationV2.RENDER_STATES.CLOSED);
+    assert.equal(parentCloseOptions.animate, undefined, "父窗口应保留 Foundry 默认关闭动画");
   });
 
   assert.deepEqual(updates.map(({ id }) => id), ["tile-a", "tile-b"]);

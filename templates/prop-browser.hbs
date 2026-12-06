@@ -1,4 +1,4 @@
-<section class="xjzl-prop-browser-layout">
+<section class="xjzl-prop-browser-layout {{#if isPresetSelector}}xjzl-prop-selector-layout{{/if}}">
   <aside class="xjzl-prop-catalog" aria-label="立体道具预设">
     <header>
       <h2>道具目录</h2>
@@ -32,9 +32,22 @@
       {{#if placementFootprint}}
       <div class="xjzl-prop-preset-options">
         {{#if variants.length}}
-        <label><span>款式</span><select name="presetVariant">
-          {{#each variants}}<option value="{{key}}" {{#if selected}}selected{{/if}}>{{name}}</option>{{/each}}
-        </select></label>
+          {{#if isPresetSelector}}
+          <div class="xjzl-prop-picker-grid" aria-label="可选款式">
+            {{#each variants}}
+            <button class="xjzl-prop-picker-card {{#if selected}}selected{{/if}}" type="button" data-action="choosePreset" data-preset-key="builtin:{{id}}" aria-pressed="{{selected}}">
+              <span class="xjzl-prop-picker-card-image"><img src="{{pickerImage}}" alt="" loading="lazy"></span>
+              <span>{{name}}</span>
+            </button>
+            {{/each}}
+          </div>
+          {{else}}
+          <button class="xjzl-prop-variant-trigger" type="button" data-action="openPresetSelector" aria-label="打开立体道具款式选择器">
+            {{#each variants}}{{#if selected}}<img src="{{pickerImage}}" alt="" loading="lazy">{{/if}}{{/each}}
+            <span><small>款式</small>{{previewName}}</span>
+            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+          </button>
+          {{/if}}
         {{/if}}
         {{#if rockSizes.length}}
         <label><span>摆放尺寸</span><select name="rockSize">
@@ -185,6 +198,15 @@
       </div>
     </div>
 
+    {{#if isPresetSelector}}
+    <div class="xjzl-prop-picker-actions">
+      <span>顶视图与立体预览可辅助确认款式</span>
+      <div>
+        <button type="button" data-action="cancelPresetSelection">取消</button>
+        <button class="primary" type="button" data-action="confirmPresetSelection" {{#unless canPlace}}disabled{{/unless}}>使用此款式</button>
+      </div>
+    </div>
+    {{else}}
     <section class="xjzl-prop-editor">
       {{#if appearanceEditHint}}<p class="xjzl-prop-mode-note">{{appearanceEditHint}}</p>{{/if}}
       <div class="xjzl-prop-editor-head">
@@ -219,5 +241,6 @@
         {{#if canDeletePreset}}<button class="danger" type="button" data-action="deletePreset"><i class="fa-solid fa-trash"></i> 删除自定义预设</button>{{/if}}
       </div>
     </section>
+    {{/if}}
   </main>
 </section>
