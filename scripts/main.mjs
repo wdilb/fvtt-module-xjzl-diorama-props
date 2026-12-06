@@ -1,6 +1,7 @@
 import { checkRutzCompatibility, disableTile, enableTile, MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
 import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from "./diorama-adapter.mjs";
 import { initDioramaCompat } from "./diorama-compat.mjs";
+import { isRutz3Compatible, syncDioramaVisionGuard } from "./diorama-view-state.mjs";
 import { cancelPropPlacement, closePropBrowser, installPropBrowser, openPropBrowser } from "./prop-browser.mjs";
 
 initDioramaCompat();
@@ -18,6 +19,7 @@ function installCurrentView() {
     restoreTileApiPicker();
     return;
   }
+  syncDioramaVisionGuard(view);
   installDioramaAdapter(view);
 }
 
@@ -32,6 +34,9 @@ Hooks.on("rutzTurnMarkerPause", (source, paused) => {
 });
 
 Hooks.on("canvasReady", installCurrentView);
+Hooks.on("visibilityRefresh", () => {
+  if (isRutz3Compatible()) syncDioramaVisionGuard(currentView());
+});
 Hooks.on("canvasTearDown", restoreTileApiPicker);
 for (const hook of ["createTile", "updateTile", "deleteTile"]) {
   Hooks.on(hook, (tile) => requestDioramaFrame(tile?.parent?.id));

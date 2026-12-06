@@ -1,4 +1,6 @@
 const RUTZ_MODULE_ID = "rutz-diorama";
+const VISION_BLOCKED_CLASS = "xjzl-diorama-vision-blocked";
+const guardedViews = new WeakMap();
 
 /** 本模组支持的 Rutz Diorama 版本。 */
 export const TARGET_RUTZ_VERSION = "3.0.0";
@@ -51,6 +53,69 @@ function hasVisionSource() {
     const points = Array.isArray(shape) ? shape : shape?.points;
     return source?.active !== false && points?.length >= 6;
   });
+}
+
+const requiresTokenVision = () => globalThis.canvas?.visibility?.tokenVision === true;
+
+function viewMapMatchesCanvas(view) {
+  const scene = globalThis.canvas?.scene;
+  if (!scene?.id) return false;
+  return placementMapIsReady(view, scene.id, globalThis.canvas?.level?.id ?? null, scene);
+}
+
+/** 普通玩家缺少有效视野源时遮住 Rutz 场景，并在 Rutz 更新遮罩后恢复显示。 */
+export function syncDioramaVisionGuard(view) {
+  const { renderer, root } = view ?? {};
+  if (globalThis.game?.user?.isGM !== false || !root || typeof renderer?.setVisionmap !== "function") return;
+
+  const mapReady = viewMapMatchesCanvas(view);
+  let state = guardedViews.get(view);
+  if (!state) {
+    state = { awaitingMap: !mapReady, awaitingVisionUpdate: false };
+    const setVisionmap = renderer.setVisionmap;
+    const render = renderer.render;
+    const setMap = view.setMap;
+    renderer.setVisionmap = function xjzlSetDioramaVisionmap(map, ...args) {
+      const result = setVisionmap.call(this, map, ...args);
+      const sourceAvailable = requiresTokenVision() && hasVisionSource();
+      if (requiresTokenVision() && (!sourceAvailable || (!map && this.opts?.visionStyle !== "off"))) {
+        state.awaitingVisionUpdate = true;
+        root.classList.add(VISION_BLOCKED_CLASS);
+      } else if (sourceAvailable && (map || this.opts?.visionStyle === "off")) {
+        state.awaitingVisionUpdate = false;
+      }
+      return result;
+    };
+    if (typeof render === "function") {
+      renderer.render = function xjzlRenderDiorama(...args) {
+        const result = render.apply(this, args);
+        const visionReady = !requiresTokenVision()
+          || !state.awaitingVisionUpdate && hasVisionSource() && (this.visOn || this.opts?.visionStyle === "off");
+        if (visionReady && viewMapMatchesCanvas(view)) {
+          state.awaitingMap = false;
+          root.classList.remove(VISION_BLOCKED_CLASS);
+        }
+        return result;
+      };
+    }
+    if (typeof setMap === "function") {
+      view.setMap = function xjzlSetDioramaMap(...args) {
+        state.awaitingMap = true;
+        state.awaitingVisionUpdate = requiresTokenVision();
+        return setMap.apply(this, args);
+      };
+    }
+    guardedViews.set(view, state);
+  }
+
+  if (!mapReady) {
+    state.awaitingMap = true;
+    state.awaitingVisionUpdate = requiresTokenVision();
+    root.classList.add(VISION_BLOCKED_CLASS);
+  } else if (requiresTokenVision() && !hasVisionSource()) {
+    state.awaitingVisionUpdate = true;
+    root.classList.add(VISION_BLOCKED_CLASS);
+  } else if (!requiresTokenVision() && !state.awaitingMap) root.classList.remove(VISION_BLOCKED_CLASS);
 }
 
 /** 判断本帧能否安全采样 Rutz 视野图；玩家视野未就绪时延后绘制。 */

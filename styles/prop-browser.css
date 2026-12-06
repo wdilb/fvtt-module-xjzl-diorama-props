@@ -1,3 +1,13 @@
+#rutz-diorama > .xjzl-diorama-vision-blocked {
+  background: #000;
+}
+
+/* 保留画布尺寸供 Rutz 渲染，同时隐藏地图、场景标记和特效，保留操作面板。 */
+#rutz-diorama > .xjzl-diorama-vision-blocked > :not(.rdio-panel, .rdio-help, .rdio-toast),
+body.rdio-open:has(#rutz-diorama > .xjzl-diorama-vision-blocked) #token-hud {
+  visibility: hidden !important;
+}
+
 .application.xjzl-prop-browser {
   --xjzl-ink: #171615;
   --xjzl-panel: #211f1d;
