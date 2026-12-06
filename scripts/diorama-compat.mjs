@@ -8,7 +8,7 @@
  */
 import { DIORAMA_TILE_POINTER, installDioramaLeftPointer } from "./diorama-left-pointer.mjs";
 import { areDioramaAuraEffectsEnabled, getSystemViewApi, mixColor, readSystemAuraVisual } from "./diorama-system-bridge.mjs";
-import { getDioramaSetting, registerDioramaSettings } from "./diorama-settings.mjs";
+import { getDioramaNumberSetting, getDioramaSetting, registerDioramaSettings } from "./diorama-settings.mjs";
 import {
     getDioramaFxMasterOverlayElement,
     installDioramaFxMasterBridge,
@@ -271,7 +271,9 @@ function onDioramaSettingChanged(name, enabled) {
         if (enabled && isDioramaOpen()) syncDioramaFxMasterBridge(getDioramaView());
         else tearDownDioramaFxMasterBridge();
     }
-    if (name === "dioramaOriginalLightColor") syncDioramaLightColorCompat(getOpenDioramaView());
+    if (["dioramaOriginalLightColor", "dioramaLightGain", "dioramaLightTint"].includes(name)) {
+        syncDioramaLightColorCompat(getOpenDioramaView());
+    }
     const renderer = getDioramaView()?.renderer;
     if (renderer && Number.isFinite(renderer.version)) renderer.version++;
 }
@@ -284,7 +286,11 @@ function syncDioramaLightColorCompat(view) {
     }
     if (!renderer) return;
     if (getDioramaSetting("dioramaOriginalLightColor")) {
-        if (installDioramaLightColorCompat(renderer)) lightColorRenderer = renderer;
+        const options = {
+            lightGain: getDioramaNumberSetting("dioramaLightGain"),
+            colorTint: getDioramaNumberSetting("dioramaLightTint")
+        };
+        if (installDioramaLightColorCompat(renderer, true, options)) lightColorRenderer = renderer;
     } else {
         restoreDioramaLightColorCompat(renderer);
         if (lightColorRenderer === renderer) lightColorRenderer = null;

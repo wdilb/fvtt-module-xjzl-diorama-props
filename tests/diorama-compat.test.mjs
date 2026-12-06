@@ -1176,12 +1176,13 @@ test("非侠界之旅系统的通用 Rutz 生命周期安装、热切换并恢�
     const definitions = new Map();
     const values = new Map();
     const tintLocation = {};
+    const gainLocation = {};
     const received = [];
     const gl = { uniform1f(location, value) { received.push([location, value]); } };
     const originalUniform1f = gl.uniform1f;
     const renderer = {
         gl,
-        pTerrain: { u: { u_lmTint: tintLocation } },
+        pTerrain: { u: { u_lmTint: tintLocation, u_lmGain: gainLocation } },
         render() {}
     };
     const view = {
@@ -1221,18 +1222,44 @@ test("非侠界之旅系统的通用 Rutz 生命周期安装、热切换并恢�
         compat.initDioramaCompat();
         fire("ready");
         const setting = definitions.get("xjzl-diorama-props.dioramaOriginalLightColor");
+        const gainSetting = definitions.get("xjzl-diorama-props.dioramaLightGain");
+        const tintSetting = definitions.get("xjzl-diorama-props.dioramaLightTint");
         assert.ok(setting, "非侠界之旅系统也应注册光色设置");
+        assert.ok(gainSetting && tintSetting, "光照增益和染色权重应注册为独立设置");
         assert.equal(setting.default, true, "光色增强默认开启");
 
         gl.uniform1f(tintLocation, 0.38);
-        assert.equal(received.at(-1)[1], 1, "首次打开 Rutz 时应增强光色权重");
+        assert.equal(received.at(-1)[1], 0.65, "首次打开 Rutz 时应适度增强光色权重");
+        gl.uniform1f(gainLocation, 1.36);
+        assert.equal(received.at(-1)[1], 1.65, "首次打开 Rutz 时应适度增强局部光照亮度");
+        gl.uniform1f(gainLocation, 0);
+        assert.equal(received.at(-1)[1], 0, "场景光源关闭时不得凭空启用光照");
+
+        tintSetting.onChange(0);
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 0, "视图打开时调整染色滑条应立即生效");
+        gainSetting.onChange(0);
+        gl.uniform1f(gainLocation, 1.36);
+        assert.equal(received.at(-1)[1], 0, "视图打开时将光照增益设为零应立即关闭地形局部光照");
+        gainSetting.onChange(2.2);
+        gl.uniform1f(gainLocation, 1.36);
+        assert.equal(received.at(-1)[1], 2.2, "视图打开时调整光照增益滑条应立即生效");
+        tintSetting.onChange(0.4);
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 0.4, "视图打开时调整染色权重滑条应立即生效");
+        gainSetting.onChange(1.65);
+        tintSetting.onChange(0.65);
 
         setting.onChange(false);
         gl.uniform1f(tintLocation, 0.38);
         assert.equal(received.at(-1)[1], 0.38, "关闭设置后应透传 Rutz 原始权重");
+        gl.uniform1f(gainLocation, 1.36);
+        assert.equal(received.at(-1)[1], 1.36, "关闭设置后应透传 Rutz 原始亮度");
         setting.onChange(true);
         gl.uniform1f(tintLocation, 0.38);
-        assert.equal(received.at(-1)[1], 1, "热开启设置后应立即增强光色权重");
+        assert.equal(received.at(-1)[1], 0.65, "热开启设置后应立即增强光色权重");
+        gl.uniform1f(gainLocation, 1.36);
+        assert.equal(received.at(-1)[1], 1.65, "热开启设置后应适度增强局部光照亮度");
 
         rutz.api.isOpen = false;
         fire("rutzTurnMarkerPause", "rutz-diorama", false);
@@ -1241,7 +1268,7 @@ test("非侠界之旅系统的通用 Rutz 生命周期安装、热切换并恢�
         rutz.api.isOpen = true;
         fire("rutzTurnMarkerPause", "rutz-diorama", true);
         gl.uniform1f(tintLocation, 0.38);
-        assert.equal(received.at(-1)[1], 1, "重开视图后应重新安装光色增强");
+        assert.equal(received.at(-1)[1], 0.65, "重开视图后应重新安装光色增强");
         rutz.api.isOpen = false;
         fire("rutzTurnMarkerPause", "rutz-diorama", false);
         assert.equal(gl.uniform1f, originalUniform1f, "最终关闭视图时应完整清理兼容补丁");
@@ -1257,7 +1284,8 @@ test("旧系统持有 FXMaster 设置时仍尊重已保存的光色关闭偏好"
     const received = [];
     const gl = { uniform1f(location, value) { received.push([location, value]); } };
     const originalUniform1f = gl.uniform1f;
-    const renderer = { gl, pTerrain: { u: { u_lmTint: tintLocation } }, render() {} };
+    const gainLocation = {};
+    const renderer = { gl, pTerrain: { u: { u_lmTint: tintLocation, u_lmGain: gainLocation } }, render() {} };
     const view = { paused: false, _historyKey: "scene-legacy|", _down() {}, cfg: {}, renderer };
     const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
     const clientValues = new Map([[
@@ -1301,9 +1329,13 @@ test("旧系统持有 FXMaster 设置时仍尊重已保存的光色关闭偏好"
 
         gl.uniform1f(tintLocation, 0.38);
         assert.equal(received.at(-1)[1], 0.38, "已保存的关闭偏好应阻止光色增强补丁生效");
+        gl.uniform1f(gainLocation, 1.36);
+        assert.equal(received.at(-1)[1], 1.36, "已保存的关闭偏好应阻止亮度增强补丁生效");
         lightSetting.onChange(true);
         gl.uniform1f(tintLocation, 0.38);
-        assert.equal(received.at(-1)[1], 1, "旧系统环境中的光色开关仍应可热开启");
+        assert.equal(received.at(-1)[1], 0.65, "旧系统环境中的光色开关仍应可热开启");
+        gl.uniform1f(gainLocation, 1.36);
+        assert.equal(received.at(-1)[1], 1.65, "旧系统环境中的开关也应适度增强光照亮度");
 
         rutz.api.isOpen = false;
         fire("rutzTurnMarkerPause", "rutz-diorama", false);
@@ -1722,7 +1754,7 @@ test("旧系统仍持有 FXMaster 设置时只注册本模组光色开关", asyn
         assert.equal(view.cfg.onCellClick, original.click);
         assert.equal(view.renderer.pick, original.pick);
         assert.equal(view.renderer.setEffects, original.effects);
-        assert.equal(registrations.length, 1, "旧系统保留 FXMaster 设置时只注册本模组光色开关");
+        assert.deepEqual(registrations.map(([, key]) => key), ["dioramaOriginalLightColor", "dioramaLightGain", "dioramaLightTint"], "旧系统保留 FXMaster 设置时仍注册本模组光照选项");
         assert.equal(registrations[0][1], "dioramaOriginalLightColor");
         assert.equal(registrations[0][2].default, true);
     });

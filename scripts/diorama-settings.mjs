@@ -30,10 +30,26 @@ const FEATURE_SETTINGS = Object.freeze({
     hintKey: "XJZL.DioramaProps.Settings.FxMaster.Hint"
   },
   dioramaOriginalLightColor: {
-    name: "增强 2.5D 场景光源染色",
-    hint: "提高 Rutz 2.5D 场景光源的染色权重；关闭后使用 Rutz 默认效果。",
+    name: "增强 2.5D 场景光源效果",
+    hint: "提高局部光源对地面、墙面亮度和颜色的影响；关闭后使用 Rutz 默认效果。光照范围和墙体遮挡仍按场景光源设置。",
     nameKey: "XJZL.DioramaProps.Settings.LightColor.Name",
     hintKey: "XJZL.DioramaProps.Settings.LightColor.Hint"
+  },
+  dioramaLightGain: {
+    name: "2.5D 光照增益",
+    hint: "仅在启用“增强 2.5D 场景光源效果”时生效。设为 0 会关闭地形局部光照、染色与光晕。",
+    nameKey: "XJZL.DioramaProps.Settings.LightGain.Name",
+    hintKey: "XJZL.DioramaProps.Settings.LightGain.Hint",
+    type: Number,
+    range: { min: 0, max: 3, step: 0.05 }
+  },
+  dioramaLightTint: {
+    name: "2.5D 染色权重",
+    hint: "仅在启用“增强 2.5D 场景光源效果”时生效。设为 0 会关闭地形光源染色，但保留局部亮度和光晕。",
+    nameKey: "XJZL.DioramaProps.Settings.LightTint.Name",
+    hintKey: "XJZL.DioramaProps.Settings.LightTint.Hint",
+    type: Number,
+    range: { min: 0, max: 1, step: 0.05 }
   }
 });
 
@@ -122,15 +138,22 @@ function parentSettingEnabled(parentKey) {
 }
 
 function settingChanged(key, value) {
-  stateFor(globalThis.game?.settings).overrides.set(key, value !== false);
+  const numeric = FEATURE_SETTINGS[key]?.type === Number;
+  let resolved = numeric ? Number(value) : value !== false;
+  if (numeric && !Number.isFinite(resolved)) return;
+  if (numeric) {
+    const { min, max } = FEATURE_SETTINGS[key].range;
+    resolved = Math.max(min, Math.min(max, resolved));
+  }
+  stateFor(globalThis.game?.settings).overrides.set(key, resolved);
   if (key === "dioramaFxMasterBridge") {
     try {
-      fxMasterCallback?.(value !== false);
+      fxMasterCallback?.(resolved);
     } catch (error) {
       console.error(`${MODULE_ID} | FXMaster 设置变更处理失败。`, error);
     }
   }
-  globalThis.Hooks?.callAll?.("xjzlDioramaSettingChanged", key, value !== false);
+  globalThis.Hooks?.callAll?.("xjzlDioramaSettingChanged", key, resolved);
 }
 
 function registerSetting(key, descriptor, { show = true, config = true, defaultValue = true } = {}) {
@@ -145,7 +168,9 @@ function registerSetting(key, descriptor, { show = true, config = true, defaultV
 
   try {
     const existingValue = storedClientValue(full);
-    const initialValue = typeof existingValue === "boolean" ? existingValue : defaultValue;
+    const type = descriptor.type ?? Boolean;
+    const hasExistingValue = typeof existingValue === "boolean";
+    const initialValue = type === Number ? defaultValue : hasExistingValue ? existingValue : defaultValue;
     const localize = (name, fallback) => {
       const value = globalThis.game?.i18n?.localize?.(name);
       return value && value !== name ? value : fallback;
@@ -155,8 +180,9 @@ function registerSetting(key, descriptor, { show = true, config = true, defaultV
       hint: localize(descriptor.hintKey, descriptor.hint),
       scope: "client",
       config,
-      type: Boolean,
+      type,
       default: initialValue,
+      ...(descriptor.range ? { range: descriptor.range } : {}),
       requiresReload: false,
       onChange: value => settingChanged(key, value)
     });
@@ -186,6 +212,8 @@ export function registerDioramaSettings({ systemHandoff = false, onFxMasterChang
     show: rutz3Active,
     defaultValue: true
   });
+  registerSetting("dioramaLightGain", FEATURE_SETTINGS.dioramaLightGain, { show: rutz3Active, defaultValue: 1.65 });
+  registerSetting("dioramaLightTint", FEATURE_SETTINGS.dioramaLightTint, { show: rutz3Active, defaultValue: 0.65 });
 
   if (!registerFxMaster || !rutz3Active || !fxMasterActive) return false;
   const key = "dioramaFxMasterBridge";
@@ -218,6 +246,25 @@ export function getDioramaSetting(key) {
     console.warn(`${MODULE_ID} | 读取设置 ${key} 失败，按默认开启处理。`, error);
   }
   return true;
+}
+
+/** 查询客户端数值设置；无效值回退到设置定义的默认值。 */
+export function getDioramaNumberSetting(key) {
+  const descriptor = FEATURE_SETTINGS[key];
+  if (descriptor?.type !== Number) return 0;
+  const fallback = key === "dioramaLightGain" ? 1.65 : key === "dioramaLightTint" ? 0.65 : 0;
+  const value = stateFor(globalThis.game?.settings).overrides.get(key);
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const settings = globalThis.game?.settings;
+  if (settings?.settings?.has?.(fullKey(MODULE_ID, key))) {
+    try {
+      const stored = settings.get(MODULE_ID, key);
+      if (typeof stored === "number" && Number.isFinite(stored)) return stored;
+    } catch (error) {
+      console.warn(`${MODULE_ID} | 读取设置 ${key} 失败，使用默认值。`, error);
+    }
+  }
+  return fallback;
 }
 
 /** 记录 FXMaster 设置的变更回调，供桥接层热启停。 */

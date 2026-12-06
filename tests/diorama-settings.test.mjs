@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getDioramaSetting, registerDioramaSettings } from "../scripts/diorama-settings.mjs";
+import { getDioramaNumberSetting, getDioramaSetting, registerDioramaSettings } from "../scripts/diorama-settings.mjs";
 
 function withGame(settings, fn) {
   const previous = globalThis.game;
@@ -17,7 +17,7 @@ function withGame(settings, fn) {
   }
 }
 
-function createSettings({ nextValue, legacyValue, legacyRegistered = false, failWrite = false, parentOverrides = {}, v14Storage = false } = {}) {
+function createSettings({ nextValue, legacyValue, legacyRegistered = false, failWrite = false, parentOverrides = {}, v14Storage = false, savedValues = {} } = {}) {
   const client = new Map();
   const definitions = new Map();
   const values = new Map();
@@ -26,6 +26,7 @@ function createSettings({ nextValue, legacyValue, legacyRegistered = false, fail
   const store = (key, value) => client.set(key, v14Storage ? JSON.stringify(value) : { value });
   if (nextValue !== undefined) store("xjzl-diorama-props.dioramaFxMasterBridge", nextValue);
   if (legacyValue !== undefined) store("xjzl-system.dioramaFxMasterBridge", legacyValue);
+  for (const [key, value] of Object.entries(savedValues)) store(key, value);
   if (legacyRegistered) {
     settingMap.set("xjzl-system.dioramaFxMasterBridge", {});
     values.set("xjzl-system.dioramaFxMasterBridge", legacyValue);
@@ -43,7 +44,14 @@ function createSettings({ nextValue, legacyValue, legacyRegistered = false, fail
       const full = `${namespace}.${key}`;
       settingMap.set(full, data);
       definitions.set(full, data);
-      if (!values.has(full)) values.set(full, data.default);
+      if (!values.has(full)) {
+        const stored = client.get(full);
+        let storedValue;
+        if (v14Storage && typeof stored === "string") {
+          try { storedValue = JSON.parse(stored); } catch { storedValue = undefined; }
+        } else storedValue = stored?.value;
+        values.set(full, storedValue ?? data.default);
+      }
     },
     get(namespace, key) {
       if (namespace === "xjzl-system" && key in parentOverrides) return parentOverrides[key];
@@ -64,7 +72,7 @@ function createSettings({ nextValue, legacyValue, legacyRegistered = false, fail
   return { settings, definitions, values, client, writes };
 }
 
-test("五项兼容设置默认开启，系统战斗设置受系统开关显示条件约束", () => {
+test("兼容设置使用默认值，系统战斗设置受系统开关显示条件约束", () => {
   const state = createSettings();
   withGame(state.settings, () => {
     registerDioramaSettings({ systemHandoff: true });
@@ -72,7 +80,11 @@ test("五项兼容设置默认开启，系统战斗设置受系统开关显示�
       assert.equal(getDioramaSetting(key), true, `${key} 默认开启`);
       assert.equal(state.definitions.get(`xjzl-diorama-props.${key}`).default, true);
     }
-    assert.equal(state.definitions.size, 5);
+    assert.equal(getDioramaNumberSetting("dioramaLightGain"), 1.65);
+    assert.equal(getDioramaNumberSetting("dioramaLightTint"), 0.65);
+    assert.equal(state.definitions.get("xjzl-diorama-props.dioramaLightGain").default, 1.65);
+    assert.equal(state.definitions.get("xjzl-diorama-props.dioramaLightTint").default, 0.65);
+    assert.equal(state.definitions.size, 7);
   });
 
   const hidden = createSettings({ parentOverrides: { enableHitEffects: false } });
@@ -80,6 +92,22 @@ test("五项兼容设置默认开启，系统战斗设置受系统开关显示�
     registerDioramaSettings({ systemHandoff: true });
     assert.equal(hidden.definitions.get("xjzl-diorama-props.dioramaHitEffects").config, false);
     assert.equal(getDioramaSetting("dioramaHitEffects"), true, "父级开关临时关闭不改写个人偏好");
+  });
+});
+
+test("刷新后滑条默认值保持固定，已保存数值仍作为当前值读取", () => {
+  const state = createSettings({
+    savedValues: {
+      "xjzl-diorama-props.dioramaLightGain": 2.2,
+      "xjzl-diorama-props.dioramaLightTint": 0.4
+    }
+  });
+  withGame(state.settings, () => {
+    registerDioramaSettings({ systemHandoff: true });
+    assert.equal(state.definitions.get("xjzl-diorama-props.dioramaLightGain").default, 1.65);
+    assert.equal(state.definitions.get("xjzl-diorama-props.dioramaLightTint").default, 0.65);
+    assert.equal(getDioramaNumberSetting("dioramaLightGain"), 2.2);
+    assert.equal(getDioramaNumberSetting("dioramaLightTint"), 0.4);
   });
 });
 
