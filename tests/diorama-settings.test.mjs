@@ -64,15 +64,15 @@ function createSettings({ nextValue, legacyValue, legacyRegistered = false, fail
   return { settings, definitions, values, client, writes };
 }
 
-test("四项兼容设置默认开启，前三项受系统开关显示条件约束", () => {
+test("五项兼容设置默认开启，系统战斗设置受系统开关显示条件约束", () => {
   const state = createSettings();
   withGame(state.settings, () => {
     registerDioramaSettings({ systemHandoff: true });
-    for (const key of ["dioramaHitEffects", "dioramaAuraParticles", "dioramaUltimateRecoil", "dioramaFxMasterBridge"]) {
+    for (const key of ["dioramaHitEffects", "dioramaAuraParticles", "dioramaUltimateRecoil", "dioramaFxMasterBridge", "dioramaOriginalLightColor"]) {
       assert.equal(getDioramaSetting(key), true, `${key} 默认开启`);
       assert.equal(state.definitions.get(`xjzl-diorama-props.${key}`).default, true);
     }
-    assert.equal(state.definitions.size, 4);
+    assert.equal(state.definitions.size, 5);
   });
 
   const hidden = createSettings({ parentOverrides: { enableHitEffects: false } });

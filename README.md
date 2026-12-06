@@ -8,7 +8,7 @@
 - **侠界之旅战术适配。** 使用侠界之旅系统 **2.1.0 或更高版本**。[系统仓库](https://github.com/wdilb/fvtt-system-xjzl-system) · [Foundry 安装清单](https://raw.githubusercontent.com/wdilb/fvtt-system-xjzl-system/master/system.json)
 - **可选增强。** 启用 FXMaster 可增强天气、滤镜、粒子和区域遮罩。同时启用 FXMaster+ 可接入它的扩展效果。
 
-升级侠界之旅适配时，请同时更新系统和模组，再由 GM 和玩家刷新客户端。FXMaster 增强也可用于其他系统。
+升级侠界之旅适配时，请同时更新系统和模组，再由 GM 和玩家刷新客户端。
 
 ## 2.5D 战术视图
 
@@ -22,6 +22,9 @@
 | 2.5D 光环动态特效 | 使用静态贴地光环，保留覆盖格、名称和放置预览。 |
 | 2.5D 绝招镜头反冲 | 停止 2.5D 战场和演出画布的反冲，演出继续播放。 |
 | 2.5D FXMaster 兼容增强 | 恢复 Rutz 原有天气显示。 |
+| 增强 2.5D 场景光源染色 | 恢复 Rutz 默认的光源染色强度。 |
+
+FXMaster 增强和光源染色增强也适用于其他系统。光源染色增强随 Rutz 的场景光源开关生效。
 
 ## 立体道具
 

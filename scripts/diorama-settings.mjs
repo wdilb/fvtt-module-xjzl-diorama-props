@@ -28,6 +28,12 @@ const FEATURE_SETTINGS = Object.freeze({
     hint: "增强 2.5D 视图中的 FXMaster / FXMaster+ 滤镜、粒子叠加和区域遮罩；关闭后恢复 Rutz 原有显示。",
     nameKey: "XJZL.DioramaProps.Settings.FxMaster.Name",
     hintKey: "XJZL.DioramaProps.Settings.FxMaster.Hint"
+  },
+  dioramaOriginalLightColor: {
+    name: "增强 2.5D 场景光源染色",
+    hint: "提高 Rutz 2.5D 场景光源的染色权重；关闭后使用 Rutz 默认效果。",
+    nameKey: "XJZL.DioramaProps.Settings.LightColor.Name",
+    hintKey: "XJZL.DioramaProps.Settings.LightColor.Hint"
   }
 });
 
@@ -162,8 +168,8 @@ function registerSetting(key, descriptor, { show = true, config = true, defaultV
   }
 }
 
-/** 注册兼容交接后的客户端设置，并从旧系统键迁移 FXMaster 偏好。 */
-export function registerDioramaSettings({ systemHandoff = false, onFxMasterChange = null } = {}) {
+/** 注册兼容交接后的客户端设置；光色设置独立于 FXMaster 旧键交接。 */
+export function registerDioramaSettings({ systemHandoff = false, onFxMasterChange = null, registerFxMaster = true } = {}) {
   fxMasterCallback = onFxMasterChange;
   const game = globalThis.game;
   const rutz3Active = isRutz3Compatible(game?.modules?.get?.(RUTZ_MODULE_ID));
@@ -176,7 +182,12 @@ export function registerDioramaSettings({ systemHandoff = false, onFxMasterChang
     registerSetting(key, descriptor, { show: newSystem && rutz3Active, config: parentEnabled, defaultValue: true });
   }
 
-  if (!rutz3Active || !fxMasterActive) return false;
+  registerSetting("dioramaOriginalLightColor", FEATURE_SETTINGS.dioramaOriginalLightColor, {
+    show: rutz3Active,
+    defaultValue: true
+  });
+
+  if (!registerFxMaster || !rutz3Active || !fxMasterActive) return false;
   const key = "dioramaFxMasterBridge";
   const hadStoredValue = typeof storedClientValue(fullKey(MODULE_ID, key)) === "boolean";
   const preference = hadStoredValue

@@ -16,6 +16,7 @@ import {
 } from "./diorama-fxmaster-compat.mjs";
 import { isRutz3Compatible, placementMapIsReady } from "./diorama-view-state.mjs";
 import { deactivateDioramaRenderPass, installDioramaRenderPass } from "./diorama-render-pass.mjs";
+import { installDioramaLightColorCompat, restoreDioramaLightColorCompat } from "./diorama-light-color-compat.mjs";
 
 const MOD_ID = "rutz-diorama";
 const PATCHED_FOOTPRINT_PICK = Symbol("xjzlDioramaFootprintPickPatched");
@@ -37,6 +38,7 @@ let initialized = false;
 let leftPointerView = null;
 let rendererFxRenderer = null;
 let rendererFxPassRenderer = null;
+let lightColorRenderer = null;
 let removeLeftPointer = null;
 let fxMasterBridgeView = null;
 let removeFxMasterBridge = null;
@@ -158,12 +160,14 @@ export function initDioramaCompat() {
             if (getOpenDioramaView()) onDioramaOpen();
             return;
         }
-        // 新系统尚未发布 API 或使用其他系统时，只接管通用 FXMaster 表现。
+        // 新系统尚未发布 API 或使用其他系统时，注册通用设置并接入 Rutz 视图。
         const legacySystemSetting = globalThis.game?.settings?.settings?.has?.("xjzl-system.dioramaFxMasterBridge");
-        if (registerStandaloneSettings && (globalThis.game?.system?.id !== "xjzl-system" || !legacySystemSetting)) {
-            registerDioramaSettings({ systemHandoff: false, onFxMasterChange: updateFxMaster });
+        if (registerStandaloneSettings) {
+            const registerFxMaster = globalThis.game?.system?.id !== "xjzl-system" || !legacySystemSetting;
+            registerDioramaSettings({ systemHandoff: false, onFxMasterChange: updateFxMaster, registerFxMaster });
         }
         const view = getOpenDioramaView();
+        if (view) syncDioramaLightColorCompat(view);
         if (legacySystemSetting || !view) {
             stopDioramaMapReadyProbe();
             tearDownDioramaFxMasterBridge();
@@ -175,7 +179,10 @@ export function initDioramaCompat() {
         } else {
             tearDownDioramaFxMasterBridge();
             watchDioramaFirstValidRender(view, readyView => {
-                if (getDioramaView() === readyView) syncDioramaFxMasterBridge(readyView);
+                if (getDioramaView() === readyView) {
+                    syncDioramaLightColorCompat(readyView);
+                    syncDioramaFxMasterBridge(readyView);
+                }
             });
         }
     };
@@ -264,8 +271,24 @@ function onDioramaSettingChanged(name, enabled) {
         if (enabled && isDioramaOpen()) syncDioramaFxMasterBridge(getDioramaView());
         else tearDownDioramaFxMasterBridge();
     }
+    if (name === "dioramaOriginalLightColor") syncDioramaLightColorCompat(getOpenDioramaView());
     const renderer = getDioramaView()?.renderer;
     if (renderer && Number.isFinite(renderer.version)) renderer.version++;
+}
+
+function syncDioramaLightColorCompat(view) {
+    const renderer = view?.renderer;
+    if (lightColorRenderer && lightColorRenderer !== renderer) {
+        restoreDioramaLightColorCompat(lightColorRenderer);
+        lightColorRenderer = null;
+    }
+    if (!renderer) return;
+    if (getDioramaSetting("dioramaOriginalLightColor")) {
+        if (installDioramaLightColorCompat(renderer)) lightColorRenderer = renderer;
+    } else {
+        restoreDioramaLightColorCompat(renderer);
+        if (lightColorRenderer === renderer) lightColorRenderer = null;
+    }
 }
 
 function clearAuraCaches(regionId = null) {
@@ -372,6 +395,7 @@ function onDioramaOpen() {
         stopDioramaMapReadyProbe();
         return;
     }
+    syncDioramaLightColorCompat(view);
     if (leftPointerView !== view) {
         removeLeftPointer?.();
         removeLeftPointer = installDioramaLeftPointer(view, () => getDioramaView() === view, setTilePlacementPreview);
@@ -388,6 +412,7 @@ function onDioramaOpen() {
     }
     const installRendererPatches = () => {
         if (getOpenDioramaView() !== view || !view.renderer) return;
+        syncDioramaLightColorCompat(view);
         if (rendererFxRenderer && rendererFxRenderer !== view.renderer) {
             restoreDioramaRendererFxPatch(rendererFxRenderer);
             restoreDioramaFootprintPickPatch(rendererFxRenderer);
@@ -406,6 +431,8 @@ function onDioramaOpen() {
 function onDioramaClose() {
     stopDioramaMapReadyProbe();
     const renderer = rendererFxRenderer;
+    if (lightColorRenderer) restoreDioramaLightColorCompat(lightColorRenderer);
+    lightColorRenderer = null;
     if (renderer) {
         restoreDioramaRendererFxPatch(renderer);
         restoreDioramaFootprintPickPatch(renderer);

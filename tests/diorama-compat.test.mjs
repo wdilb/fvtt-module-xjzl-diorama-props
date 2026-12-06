@@ -1170,6 +1170,147 @@ async function withGlobalsAsync(overrides, fn) {
     }
 }
 
+test("非侠界之旅系统的通用 Rutz 生命周期安装、热切换并恢复光色兼容", async () => {
+    const compat = await import(new URL("../scripts/diorama-compat.mjs?light-color-lifecycle=" + Date.now(), import.meta.url));
+    const hooks = new Map();
+    const definitions = new Map();
+    const values = new Map();
+    const tintLocation = {};
+    const received = [];
+    const gl = { uniform1f(location, value) { received.push([location, value]); } };
+    const originalUniform1f = gl.uniform1f;
+    const renderer = {
+        gl,
+        pTerrain: { u: { u_lmTint: tintLocation } },
+        render() {}
+    };
+    const view = {
+        paused: false,
+        _historyKey: "scene-light|",
+        _down() {},
+        cfg: {},
+        renderer
+    };
+    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    const settings = {
+        settings: new Map(),
+        register(namespace, key, definition) {
+            const full = `${namespace}.${key}`;
+            this.settings.set(full, definition);
+            definitions.set(full, definition);
+            values.set(full, definition.default);
+        },
+        get(namespace, key) { return values.get(`${namespace}.${key}`); }
+    };
+    const fire = (name, ...args) => { for (const callback of hooks.get(name) ?? []) callback(...args); };
+    await withGlobalsAsync({
+        game: {
+            system: { id: "other-system" },
+            modules: { get: id => id === "rutz-diorama" ? rutz : null },
+            settings
+        },
+        canvas: { ready: false, scene: { id: "scene-light" } },
+        Hooks: {
+            on(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            once(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            callAll: fire
+        },
+        queueMicrotask() {},
+        setTimeout() { return 0; }
+    }, async () => {
+        compat.initDioramaCompat();
+        fire("ready");
+        const setting = definitions.get("xjzl-diorama-props.dioramaOriginalLightColor");
+        assert.ok(setting, "非侠界之旅系统也应注册光色设置");
+        assert.equal(setting.default, true, "光色增强默认开启");
+
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 1, "首次打开 Rutz 时应增强光色权重");
+
+        setting.onChange(false);
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 0.38, "关闭设置后应透传 Rutz 原始权重");
+        setting.onChange(true);
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 1, "热开启设置后应立即增强光色权重");
+
+        rutz.api.isOpen = false;
+        fire("rutzTurnMarkerPause", "rutz-diorama", false);
+        assert.equal(gl.uniform1f, originalUniform1f, "关闭视图后应恢复 WebGL 方法");
+
+        rutz.api.isOpen = true;
+        fire("rutzTurnMarkerPause", "rutz-diorama", true);
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 1, "重开视图后应重新安装光色增强");
+        rutz.api.isOpen = false;
+        fire("rutzTurnMarkerPause", "rutz-diorama", false);
+        assert.equal(gl.uniform1f, originalUniform1f, "最终关闭视图时应完整清理兼容补丁");
+    });
+});
+
+test("旧系统持有 FXMaster 设置时仍尊重已保存的光色关闭偏好", async () => {
+    const compat = await import(new URL("../scripts/diorama-compat.mjs?legacy-light-color=" + Date.now(), import.meta.url));
+    const hooks = new Map();
+    const definitions = new Map();
+    const values = new Map();
+    const tintLocation = {};
+    const received = [];
+    const gl = { uniform1f(location, value) { received.push([location, value]); } };
+    const originalUniform1f = gl.uniform1f;
+    const renderer = { gl, pTerrain: { u: { u_lmTint: tintLocation } }, render() {} };
+    const view = { paused: false, _historyKey: "scene-legacy|", _down() {}, cfg: {}, renderer };
+    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    const clientValues = new Map([[
+        "xjzl-diorama-props.dioramaOriginalLightColor", JSON.stringify(false)
+    ]]);
+    const settings = {
+        settings: new Map([["xjzl-system.dioramaFxMasterBridge", {}]]),
+        storage: { get: scope => scope === "client" ? {
+            getItem: key => clientValues.get(key) ?? null
+        } : null },
+        register(namespace, key, definition) {
+            const full = `${namespace}.${key}`;
+            this.settings.set(full, definition);
+            definitions.set(full, definition);
+            values.set(full, definition.default);
+        },
+        get(namespace, key) { return values.get(`${namespace}.${key}`); }
+    };
+    const fire = (name, ...args) => { for (const callback of hooks.get(name) ?? []) callback(...args); };
+    await withGlobalsAsync({
+        game: {
+            system: { id: "xjzl-system" },
+            modules: { get: id => id === "rutz-diorama" ? rutz : id === "fxmaster" ? { active: true } : null },
+            settings
+        },
+        canvas: { ready: false, scene: { id: "scene-legacy" } },
+        Hooks: {
+            on(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            once(name, callback) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); },
+            callAll: fire
+        },
+        queueMicrotask() {},
+        setTimeout() { return 0; }
+    }, async () => {
+        compat.initDioramaCompat();
+        fire("ready");
+        const lightSetting = definitions.get("xjzl-diorama-props.dioramaOriginalLightColor");
+        assert.ok(lightSetting, "旧系统保留 FXMaster 设置时仍应注册本模组光色开关");
+        assert.equal(lightSetting.default, false, "注册时应采用客户端已保存的关闭偏好");
+        assert.equal(definitions.has("xjzl-diorama-props.dioramaFxMasterBridge"), false, "不得重复注册旧系统拥有的 FXMaster 设置");
+
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 0.38, "已保存的关闭偏好应阻止光色增强补丁生效");
+        lightSetting.onChange(true);
+        gl.uniform1f(tintLocation, 0.38);
+        assert.equal(received.at(-1)[1], 1, "旧系统环境中的光色开关仍应可热开启");
+
+        rutz.api.isOpen = false;
+        fire("rutzTurnMarkerPause", "rutz-diorama", false);
+        assert.equal(gl.uniform1f, originalUniform1f, "关闭视图后应恢复 WebGL 方法");
+    });
+});
+
 test("视图接口和 Rutz API 晚到时安装单套处理器，并在视图关闭后恢复", async () => {
     const compat = await import(new URL("../scripts/diorama-compat.mjs?late-api=" + Date.now(), import.meta.url));
     const hooks = new Map();
@@ -1536,7 +1677,7 @@ test("独立 FXMaster 在 Rutz 首帧地图迟到后安装桥接", async () => {
     });
 });
 
-test("旧系统仍持有兼容设置时模组不重复接管系统兼容层", async () => {
+test("旧系统仍持有 FXMaster 设置时只注册本模组光色开关", async () => {
     const hooks = new Map();
     const registrations = [];
     const view = {
@@ -1581,7 +1722,9 @@ test("旧系统仍持有兼容设置时模组不重复接管系统兼容层", as
         assert.equal(view.cfg.onCellClick, original.click);
         assert.equal(view.renderer.pick, original.pick);
         assert.equal(view.renderer.setEffects, original.effects);
-        assert.equal(registrations.length, 0);
+        assert.equal(registrations.length, 1, "旧系统保留 FXMaster 设置时只注册本模组光色开关");
+        assert.equal(registrations[0][1], "dioramaOriginalLightColor");
+        assert.equal(registrations[0][2].default, true);
     });
 });
 

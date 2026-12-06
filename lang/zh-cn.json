@@ -17,6 +17,10 @@
         "FxMaster": {
           "Name": "2.5D FXMaster 兼容增强",
           "Hint": "增强 2.5D 视图中的 FXMaster / FXMaster+ 滤镜、粒子叠加和区域遮罩；关闭后恢复 Rutz 原有显示。"
+        },
+        "LightColor": {
+          "Name": "增强 2.5D 场景光源染色",
+          "Hint": "提高 Rutz 2.5D 场景光源的染色权重；关闭后使用 Rutz 默认效果。"
         }
       }
     }
