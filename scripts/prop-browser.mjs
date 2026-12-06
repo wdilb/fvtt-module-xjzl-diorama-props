@@ -81,6 +81,25 @@ const GATE_PRESETS = [
   });
 });
 
+const STATIC_PROP_PRESETS = [
+  { id: "garden-pavilion", name: "四角小凉亭", width: 1.8, depth: 1.8, height: 1.68 },
+  { id: "banquet-table", name: "锦绣宴席桌", width: 2.4, depth: 2.4, height: 0.95 },
+  { id: "seated-skeleton", name: "盘坐骷髅", width: 0.98, depth: 0.66, height: 1.12 }
+].map(({ id, name, width, depth, height }) => {
+  const root = `modules/${MODULE_ID}/resource/presets/${id}`;
+  const modelPreview = `${root}-model.png`;
+  return Object.freeze({
+    id, name, modelPreview, catalogImage: modelPreview, preserveProgrammaticDraft: true,
+    topView: `${root}-top-view.png`,
+    footprint: Object.freeze({ width: Math.ceil(width), depth: Math.ceil(depth) }),
+    glbAsset: Object.freeze({
+      src: `${root}.glb`,
+      dimensions: Object.freeze({ width, depth, height })
+    }),
+    appearance: DEFAULT_APPEARANCE
+  });
+});
+
 const BASE_PRESETS = Object.freeze([
   Object.freeze({
     id: "ironbound-crate",
@@ -338,18 +357,19 @@ export const BUILTIN_PRESETS = Object.freeze([
     dimensions: Object.freeze({ width: 0.74, depth: 0.74, height: 1.05 })
   })),
   ...HOUSE_PRESETS,
-  ...GATE_PRESETS
+  ...GATE_PRESETS,
+  ...STATIC_PROP_PRESETS
 ]);
 
 /** 内置目录的单条预设入口与可选款式分组。 */
 export const BUILTIN_GROUPS = [
-  { id: "buildings", name: "建筑", presets: [...HOUSE_PRESETS, ...GATE_PRESETS].map(({ id }) => id) },
-  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench"] },
+  { id: "buildings", name: "建筑", presets: [...HOUSE_PRESETS, ...GATE_PRESETS].map(({ id }) => id).concat("garden-pavilion") },
+  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "banquet-table"] },
   { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
   { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
   { id: "rocks", name: "岩石", presets: ["mountain-boulder", "weathered-rock-cluster"] },
   { id: "decor", name: "其他摆件", presets: [
-    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern"
+    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton"
   ] }
 ];
 const DEFAULT_PRESET = BUILTIN_PRESETS.find((preset) => BUILTIN_GROUPS[0].presets.includes(preset.id))
@@ -1075,6 +1095,7 @@ function appClass() {
       }
     }
 
+    /** 完成面板关闭后交接画布输入，避免关闭清理取消刚启动的摆放。 */
     async place() {
       if (!checkRutzCompatibility().compatible) {
         ui.notifications.error(checkRutzCompatibility().message);
@@ -1091,7 +1112,8 @@ function appClass() {
         return;
       }
       const view = this.view;
-      await this.close();
+      // 进入摆放时跳过 Foundry 的收缩过渡，避免空面板遮挡画布。
+      await this.close({ animate: false });
       armTilePlacement(view, preset, appearance);
     }
 

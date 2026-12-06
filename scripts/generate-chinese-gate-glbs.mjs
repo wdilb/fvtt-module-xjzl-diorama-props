@@ -51,7 +51,8 @@ export function buildGateAtlas() {
   return { width, height, pixels };
 }
 
-function meshBuilder() {
+/** 为四列两行的道具图集构建索引网格，支持分面及平滑法线。 */
+export function createAtlasMesh() {
   const parts = NAMES.map((_, material) => ({ material, positions: [], normals: [], uvs: [], indices: [] }));
   const vertices = NAMES.map(() => new Map());
   function triangle(material, points, expected, uv = [[0, 1], [1, 1], [1, 0]], normals = null) {
@@ -351,7 +352,7 @@ export const CHINESE_GATE_ASSETS = Object.freeze([
 
 /** 构建独立门式建筑的静态网格；+Y 向上、正面 -Z、台基底面 Y=0。 */
 export function buildChineseGate(spec) {
-  const b = meshBuilder();
+  const b = createAtlasMesh();
   spec.build(b);
   const parts = b.parts.filter((part) => part.indices.length);
   const scales = spec.dimensions.map((size, axis) => {

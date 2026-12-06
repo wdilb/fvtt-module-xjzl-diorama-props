@@ -20,7 +20,7 @@ async function withGlobalsAsync(values, callback) {
 }
 
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 25);
+  assert.equal(BUILTIN_PRESETS.length, 28);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -94,9 +94,13 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
     ["../resource/materials/old-well-stone-side.png", false],
     ["../resource/materials/training-wood-top.png", false],
     ["../resource/materials/training-wood-side.png", false],
-    ...BUILTIN_PRESETS.slice(8).filter(({ appearance }) => !isHouseShape(appearance.shape)).flatMap(({ topView, appearance }) =>
-      [[topView, true], [appearance.topTexture, false], [appearance.sideTexture, false]]
-        .map(([path, alpha]) => [path.replace(`modules/${MODULE_ID}/`, "../"), alpha]))
+    ...BUILTIN_PRESETS.slice(8).filter(({ appearance }) => !isHouseShape(appearance.shape)).flatMap(({ id, topView, appearance }) => {
+      const paths = [[topView, true]];
+      if (!["garden-pavilion", "banquet-table", "seated-skeleton"].includes(id)) {
+        paths.push([appearance.topTexture, false], [appearance.sideTexture, false]);
+      }
+      return paths.map(([path, alpha]) => [path.replace(`modules/${MODULE_ID}/`, "../"), alpha]);
+    })
   ]) {
     const image = readFileSync(new URL(path, import.meta.url));
     assert.deepEqual(image.subarray(0, 8), signature);
@@ -115,7 +119,7 @@ test("单体道具归入其他摆件，目录缩略图选择覆盖全部摆件",
     assert.ok(preset.topView, `${preset.name} 应提供款式缩略图`);
   }
   assert.deepEqual(BUILTIN_GROUPS.find((group) => group.id === "decor").presets, [
-    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern"
+    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton"
   ]);
   assert.equal(BUILTIN_GROUPS.length, 6);
 });
@@ -558,11 +562,10 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       this.renderPromise = Promise.resolve(this);
       return this.renderPromise;
     }
-    async close() {
+    async close(options = {}) {
       await this.renderPromise;
       this.rendered = false;
       this.state = ApplicationV2.RENDER_STATES.CLOSING;
-      const options = {};
       await this._preClose(options);
       this.state = ApplicationV2.RENDER_STATES.CLOSED;
       this.lastCloseOptions = options;
@@ -666,6 +669,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     controls.enabled.checked = true;
     assert.equal(openPropBrowser(view), true);
     await app.place();
+    assert.equal(app.lastCloseOptions.animate, false, "启动摆放应跳过收缩动画");
+    assert.equal(app.state, ApplicationV2.RENDER_STATES.CLOSED, "接管画布输入前应完成面板关闭");
     const escapeHandler = claimedKeyHandler;
     let escapePrevented = false;
     assert.equal(typeof escapeHandler, "function", "摆放会话通过 Rutz claimKeys 注册 Esc");
@@ -763,9 +768,10 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     const browserContext = await app._prepareContext({});
     assert.equal(browserContext.groups.length, 6, "单体道具合并进其他摆件后不再占用独立分类");
     assert.deepEqual(browserContext.variants.map(({ id }) => id), [
-      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang"
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang", "garden-pavilion"
     ]);
     app.chooseGroup("furniture");
+    assert.ok((await app._prepareContext({})).variants.some(({ id }) => id === "banquet-table"));
     app.choosePreset("builtin:wooden-long-table");
     const table = await app._prepareContext({});
     assert.equal(table.placementFootprint, "3 × 2 格");
@@ -784,7 +790,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.match(lantern.appearance.topTexture, /stone-lantern-top\.png$/);
     assert.ok(lantern.isStoneLantern, "青石灯笼应切换到自己的程序化示意");
     assert.deepEqual(lantern.variants.map(({ id }) => id), [
-      "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern"
+      "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton"
     ]);
     assert.ok(lantern.variants.every(({ topView }) => topView), "摆件款式选择应展示缩略图");
 
@@ -824,7 +830,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(buildings.previewName, "白墙瓦房");
     assert.equal(buildings.placementFootprint, "3 × 2 格");
     assert.deepEqual(buildings.variants.map(({ id }) => id), [
-      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang"
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang", "garden-pavilion"
     ]);
     assert.match(buildings.groups.find(({ selected }) => selected).image, /plaster-house-facade\.png$/);
     for (const [id, size] of [["timber-house", [300, 200]], ["vermillion-manor", [300, 200]], ["jade-pavilion", [200, 200]]]) {
@@ -852,7 +858,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     }
     for (const [id, size] of [
       ["sealed-wine-jar", [72, 72]], ["stone-lantern", [74, 74]],
-      ["courtyard-gate", [680, 220]], ["memorial-paifang", [630, 160]]
+      ["courtyard-gate", [680, 220]], ["memorial-paifang", [630, 160]],
+      ["garden-pavilion", [180, 180]], ["banquet-table", [240, 240]], ["seated-skeleton", [98, 66]]
     ]) {
       controls.enabled.checked = false;
       app.enabled = false;
@@ -860,15 +867,18 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       const gate = await app._prepareContext({});
       assert.equal(gate.isNativeModelPreset, true);
       assert.equal(gate.enabled, false, "GLB 摆放不依赖程序化道具开关");
-      if (["courtyard-gate", "memorial-paifang"].includes(id)) {
+      if (id === "sealed-wine-jar") {
+        assert.equal(gate.appearance.shape, "sealed-jar");
+        assert.equal(gate.isSealedJar, true);
+      } else if (id === "stone-lantern") {
+        assert.equal(gate.appearance.shape, "stone-lantern");
+        assert.equal(gate.isStoneLantern, true);
+      } else {
         assert.equal(gate.isHouse, false);
-        assert.equal(gate.appearance.shape, "jade-pavilion", "切换到门式 GLB 时应保留原有程序化草稿");
-      } else if (id === "sealed-wine-jar") assert.equal(gate.appearance.shape, "sealed-jar");
-      else assert.equal(gate.appearance.shape, "stone-lantern");
-      if (["courtyard-gate", "memorial-paifang"].includes(id)) {
+        assert.equal(gate.appearance.shape, "jade-pavilion", "切换到固定 GLB 时应保留原有程序化草稿");
         assert.ok(gate.previewModel.endsWith(`/${id}-model.png`));
         assert.match(gate.groups.find(({ selected }) => selected).image, new RegExp(`${id}-model\\.png$`));
-      } else assert.equal(id === "sealed-wine-jar" ? gate.isSealedJar : gate.isStoneLantern, true);
+      }
       await app.place();
       await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
       await windowListeners.get("pointerup")(pointerEvent("pointerup", 40, 60));

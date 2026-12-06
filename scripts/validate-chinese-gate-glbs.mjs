@@ -1,30 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { BUILTIN_GROUPS, BUILTIN_PRESETS } from "./prop-browser.mjs";
-import { DEFAULT_RUTZ_CORE, parseWithRutzGlb } from "./rutz-glb-validation.mjs";
+import { DEFAULT_RUTZ_CORE, parseWithRutzGlb, verifyGlbSurface } from "./rutz-glb-validation.mjs";
 
 const ROOT = new URL("../", import.meta.url);
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const sub = (a, b) => a.map((v, axis) => v - b[axis]);
 const dot = (a, b) => a.reduce((sum, v, axis) => sum + v * b[axis], 0);
-
-function verifySurface(part) {
-  assert.ok(part.image?.startsWith("blob:"), `${part.name} 必须使用 GLB 内嵌图集。`);
-  for (const values of [part.pos, part.nrm, part.uv]) assert.ok(values.every(Number.isFinite), `${part.name} 含非有限顶点属性。`);
-  assert.ok(part.uv.every((value) => value >= 0 && value <= 1), `${part.name} 的 UV 超出图集。`);
-  for (let i = 0; i < part.nrm.length; i += 3) {
-    assert.ok(Math.abs(Math.hypot(...part.nrm.slice(i, i + 3)) - 1) < 1e-5, `${part.name} 的法线未单位化。`);
-  }
-  for (let i = 0; i < part.idx.length; i += 3) {
-    const ids = part.idx.slice(i, i + 3);
-    assert.ok(ids.every((id) => id < part.pos.length / 3), `${part.name} 的顶点索引越界。`);
-    const [a, b, c] = Array.from(ids, (id) => Array.from(part.pos.slice(id * 3, id * 3 + 3)));
-    const n = cross(sub(b, a), sub(c, a)), length = Math.hypot(...n);
-    assert.ok(length > 1e-10, `${part.name} 含退化三角形 ${i / 3}。`);
-    const average = [0, 1, 2].map((axis) => ids.reduce((sum, id) => sum + part.nrm[id * 3 + axis], 0));
-    assert.ok(dot(n, average) / length / Math.hypot(...average) > 0.65, `${part.name} 三角形 ${i / 3} 的法线与绕序不一致。`);
-  }
-}
 
 /** 沿 -Z 至 +Z 穿过模型，检查通透开间与主体以外区域没有被不可见平面封死。 */
 function intersectsAt(parts, x, y) {
@@ -75,7 +57,7 @@ for (const spec of [
   assert.ok(Math.abs(box.min[1]) < 1e-6, "台基底面必须位于 Y=0。");
   for (const axis of [0, 2]) assert.ok(Math.abs(box.min[axis] + box.max[axis]) < 1e-6, "宽深必须以原点为中心。");
   assert.deepEqual(BUILTIN_GROUPS.filter((group) => group.presets.includes(spec.id)).map(({ id }) => id), ["buildings"]);
-  for (const part of parts) verifySurface(part);
+  for (const part of parts) verifyGlbSurface(part);
   if (spec.id === "memorial-paifang") {
     for (const x of [0, -1.93, 1.93]) for (const y of [0.75, 1.3, 1.8]) {
       assert.equal(intersectsAt(parts, x, y), false, `牌坊门洞 x=${x}, y=${y} 不应封闭。`);

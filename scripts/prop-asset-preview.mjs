@@ -35,8 +35,8 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
  * 以正交相机和深度缓冲渲染资产网格，用同一份 UV/法线制作目录图和普通画布顶视图。
  * 顶视图按实体比例铺满宽深，调用方应传入相同宽深比，供原生 Tile contain 使用；正面朝 -Z。
  */
-export function renderPropPreview(parts, atlas, { width, height, top = false, front = false }) {
-  const eye = top ? [0, 1, 0] : normalize(front ? [0, 0.22, -1] : [0.42, 0.36, -1]);
+export function renderPropPreview(parts, atlas, { width, height, top = false, front = false, eyeDirection }) {
+  const eye = top ? [0, 1, 0] : normalize(eyeDirection ?? (front ? [0, 0.22, -1] : [0.42, 0.36, -1]));
   const right = top ? [1, 0, 0] : normalize(cross(eye, [0, 1, 0]));
   const up = top ? [0, 0, -1] : cross(right, eye);
   const light = normalize([-0.6, 1, -0.8]);
