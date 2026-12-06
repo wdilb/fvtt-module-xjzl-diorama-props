@@ -2,7 +2,7 @@
   "id": "xjzl-diorama-props",
   "title": "侠界之旅 · Diorama 战术视图扩展",
   "description": "为 Rutz 的 2.5D 战术视图提供程序化和原生 GLB 道具，以及可选的侠界之旅战术适配与 FXMaster 增强。",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "url": "https://github.com/wdilb/fvtt-module-xjzl-diorama-props",
   "readme": "README.md",
   "languages": [
