@@ -1,11 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILTIN_PRESETS } from "./prop-browser.mjs";
+import { BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
 import { buildGlbPrimitives, encodeGlbAsset } from "./glb-asset-pipeline.mjs";
-import { buildPropGeometry } from "./prop-geometry.mjs";
+import { buildPropGeometry } from "../../scripts/props/prop-geometry.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const ASSETS = [
   {
     id: "stone-lantern",
@@ -62,7 +62,7 @@ async function generateAsset(spec) {
   if (primitives.length !== spec.surfaces.length) throw new Error(`${preset.name} 的表面材质分组数量有变化。`);
   const output = await encodeGlbAsset({
     assetName: preset.name,
-    generator: `xjzl-diorama-props scripts/generate-rutz-prop-glbs.mjs ${spec.id}`,
+    generator: `xjzl-diorama-props tools/glb/generate-rutz-prop-glbs.mjs ${spec.id}`,
     materials,
     primitives
   });

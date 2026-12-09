@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BUILTIN_PRESETS } from "../scripts/prop-browser.mjs";
-import { buildPropContactShadow, buildPropGeometry, fitPlacementToModel } from "../scripts/prop-geometry.mjs";
-import { DEFAULT_APPEARANCE, isHouseShape, normalizeAppearance } from "../scripts/props-data.mjs";
+import { BUILTIN_PRESETS } from "../scripts/props/prop-browser.mjs";
+import { buildPropContactShadow, buildPropGeometry, fitPlacementToModel } from "../scripts/props/prop-geometry.mjs";
+import { DEFAULT_APPEARANCE, isHouseShape, normalizeAppearance } from "../scripts/props/props-data.mjs";
 
 function assertValidMesh(mesh) {
   assert.ok(mesh.length > 0);

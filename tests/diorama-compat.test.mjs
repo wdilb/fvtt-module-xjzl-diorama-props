@@ -26,7 +26,7 @@ import {
     restoreDioramaRendererFxPatch,
     stopDioramaHitEffects,
     syncMovementPathPreviewResult
-} from "../scripts/diorama-compat.mjs";
+} from "../scripts/diorama/diorama-compat.mjs";
 
 /** 备份并恢复 globalThis 上的测试桩属性。 */
 function withGlobals(overrides, fn) {
@@ -102,7 +102,7 @@ test("入口先于 Rutz active 标记运行时 ready 会重新接入视图接口
         invoke: () => ({ status: "unhandled" })
     };
     const rutzModule = { active: false, version: "3.0.0" };
-    const compat = await import("../scripts/diorama-compat.mjs?late-active-test");
+    const compat = await import("../scripts/diorama/diorama-compat.mjs?late-active-test");
 
     await withGlobalsAsync({
         game: {
@@ -1171,7 +1171,7 @@ async function withGlobalsAsync(overrides, fn) {
 }
 
 test("非侠界之旅系统的通用 Rutz 生命周期安装、热切换并恢复光色兼容", async () => {
-    const compat = await import(new URL("../scripts/diorama-compat.mjs?light-color-lifecycle=" + Date.now(), import.meta.url));
+    const compat = await import(new URL("../scripts/diorama/diorama-compat.mjs?light-color-lifecycle=" + Date.now(), import.meta.url));
     const hooks = new Map();
     const definitions = new Map();
     const values = new Map();
@@ -1276,7 +1276,7 @@ test("非侠界之旅系统的通用 Rutz 生命周期安装、热切换并恢�
 });
 
 test("旧系统持有 FXMaster 设置时仍尊重已保存的光色关闭偏好", async () => {
-    const compat = await import(new URL("../scripts/diorama-compat.mjs?legacy-light-color=" + Date.now(), import.meta.url));
+    const compat = await import(new URL("../scripts/diorama/diorama-compat.mjs?legacy-light-color=" + Date.now(), import.meta.url));
     const hooks = new Map();
     const definitions = new Map();
     const values = new Map();
@@ -1344,7 +1344,7 @@ test("旧系统持有 FXMaster 设置时仍尊重已保存的光色关闭偏好"
 });
 
 test("视图接口和 Rutz API 晚到时安装单套处理器，并在视图关闭后恢复", async () => {
-    const compat = await import(new URL("../scripts/diorama-compat.mjs?late-api=" + Date.now(), import.meta.url));
+    const compat = await import(new URL("../scripts/diorama/diorama-compat.mjs?late-api=" + Date.now(), import.meta.url));
     const hooks = new Map();
     const registeredSettings = new Map();
     let provider = null;
@@ -1477,7 +1477,7 @@ test("视图接口和 Rutz API 晚到时安装单套处理器，并在视图关�
 });
 
 test("地图刚就绪时热启 FXMaster 滤镜不会因同步 render 重复安装", async () => {
-    const compat = await import(new URL("../scripts/diorama-compat.mjs?fx-reentrant=" + Date.now(), import.meta.url));
+    const compat = await import(new URL("../scripts/diorama/diorama-compat.mjs?fx-reentrant=" + Date.now(), import.meta.url));
     const hooks = new Map();
     const tickerListeners = [];
     let applicationCount = 0;
@@ -1650,7 +1650,7 @@ test("地图刚就绪时热启 FXMaster 滤镜不会因同步 render 重复安�
 });
 
 test("独立 FXMaster 在 Rutz 首帧地图迟到后安装桥接", async () => {
-    const compat = await import(new URL("../scripts/diorama-compat.mjs?late-fx-map=" + Date.now(), import.meta.url));
+    const compat = await import(new URL("../scripts/diorama/diorama-compat.mjs?late-fx-map=" + Date.now(), import.meta.url));
     const hooks = new Map();
     const root = {
         clientWidth: 800,
@@ -1724,7 +1724,7 @@ test("旧系统仍持有 FXMaster 设置时只注册本模组光色开关", asyn
         pick: view.renderer.pick,
         effects: view.renderer.setEffects
     };
-    const module = await import("../scripts/diorama-compat.mjs?legacy-handoff-test");
+    const module = await import("../scripts/diorama/diorama-compat.mjs?legacy-handoff-test");
 
     withGlobals({
         game: {

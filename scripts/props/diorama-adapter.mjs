@@ -8,7 +8,7 @@ import {
 } from "./prop-geometry.mjs";
 import { checkRutzCompatibility, isHouseShape, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
 import { closePropBrowser, openPropBrowser } from "./prop-browser.mjs";
-import { visionMode } from "./diorama-view-state.mjs";
+import { visionMode } from "../diorama/diorama-view-state.mjs";
 
 const VERTEX_STRIDE = 11 * Float32Array.BYTES_PER_ELEMENT;
 const MAX_CANOPY_OPENINGS = 32;

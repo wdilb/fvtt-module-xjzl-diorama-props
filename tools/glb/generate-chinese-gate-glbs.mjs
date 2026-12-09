@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { encodeGlbAsset } from "./glb-asset-pipeline.mjs";
 import { encodePropPng, renderPropPreview } from "./prop-asset-preview.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const ATLAS_PATH = resolve(ROOT, "resource/materials/chinese-gates-atlas.png");
 const NAMES = ["朱漆木构", "深色木梁", "青灰筒瓦", "青石台基", "米白灰泥", "青绿彩绘", "旧金铜饰", "金线彩画"];
 const RED = 0, WOOD = 1, TILE = 2, STONE = 3, PLASTER = 4, JADE = 5, GOLD = 6, PAINT = 7;

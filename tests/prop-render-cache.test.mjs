@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installDioramaAdapter, placementVisibleForPicking } from "../scripts/diorama-adapter.mjs";
-import { MODULE_ID, RUTZ_MODULE_ID, TAVERN_WOOD_SIDE_TEXTURE, TAVERN_WOOD_TOP_TEXTURE } from "../scripts/props-data.mjs";
+import { installDioramaAdapter, placementVisibleForPicking } from "../scripts/props/diorama-adapter.mjs";
+import { MODULE_ID, RUTZ_MODULE_ID, TAVERN_WOOD_SIDE_TEXTURE, TAVERN_WOOD_TOP_TEXTURE } from "../scripts/props/props-data.mjs";
 
 function tile(id, x, topTexture = TAVERN_WOOD_TOP_TEXTURE) {
   return {

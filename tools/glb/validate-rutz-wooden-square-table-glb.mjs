@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { DEFAULT_RUTZ_CORE, parseWithRutzGlb } from "./rutz-glb-validation.mjs";
 
-const ROOT = new URL("../", import.meta.url);
+const ROOT = new URL("../../", import.meta.url);
 const GLB_PATH = new URL("resource/presets/wooden-square-table.glb", ROOT);
 const RUTZ_CORE = process.argv[2] ?? DEFAULT_RUTZ_CORE;
 const source = await readFile(GLB_PATH);

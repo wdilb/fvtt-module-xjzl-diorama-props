@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseWithRutzGlb, DEFAULT_RUTZ_CORE } from "./rutz-glb-validation.mjs";
 
-const ROOT = new URL("../", import.meta.url);
+const ROOT = new URL("../../", import.meta.url);
 const RUTZ_CORE = process.argv[2] ?? DEFAULT_RUTZ_CORE;
 const ASSETS = [
   { id: "stone-lantern", dimensions: [0.74, 1.05, 0.74], parts: 3 },

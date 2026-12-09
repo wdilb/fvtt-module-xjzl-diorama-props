@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installDioramaLeftPointer } from "../scripts/diorama-left-pointer.mjs";
+import { installDioramaLeftPointer } from "../scripts/diorama/diorama-left-pointer.mjs";
 
 test("取消原生图块拖拽时主动释放真实指针捕获", () => {
     const names = ["canvas", "game", "PointerEvent"];

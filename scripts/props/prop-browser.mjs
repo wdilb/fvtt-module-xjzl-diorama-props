@@ -22,7 +22,7 @@ import {
   readAppearance
 } from "./props-data.mjs";
 import { fitPlacementToModel } from "./prop-geometry.mjs";
-import { placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
+import { placementMapIsReady, sceneHasMultipleLevels } from "../diorama/diorama-view-state.mjs";
 
 export const CUSTOM_PRESETS_SETTING = "customPresets";
 const PROP_PANEL_BUTTON_ID = "xjzl-diorama-props";
@@ -537,7 +537,7 @@ export function placementLevelDefaults(level, scene) {
   };
 }
 
-export { placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
+export { placementMapIsReady, sceneHasMultipleLevels } from "../diorama/diorama-view-state.mjs";
 
 /** 计算从起点到终点的包含式格子范围；单击结果为一个格子。 */
 export function placementCellBounds(start, end) {

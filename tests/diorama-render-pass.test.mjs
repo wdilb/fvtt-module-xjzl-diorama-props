@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deactivateDioramaRenderPass, drawDioramaWorldFireRecords, installDioramaRenderPass } from "../scripts/diorama-render-pass.mjs";
+import { deactivateDioramaRenderPass, drawDioramaWorldFireRecords, installDioramaRenderPass } from "../scripts/diorama/diorama-render-pass.mjs";
 
 function makeGl({ failDraw = false } = {}) {
   let state = {

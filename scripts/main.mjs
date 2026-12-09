@@ -1,9 +1,9 @@
-import { checkRutzCompatibility, disableTile, enableTile, MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
-import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from "./diorama-adapter.mjs";
-import { initDioramaCompat } from "./diorama-compat.mjs";
-import { isRutz3Compatible, syncDioramaVisionGuard } from "./diorama-view-state.mjs";
-import { cancelPropPlacement, closePropBrowser, installPropBrowser, openPropBrowser } from "./prop-browser.mjs";
-import { initDioramaIdolShow } from "./diorama-idol-show.mjs";
+import { checkRutzCompatibility, disableTile, enableTile, MODULE_ID, RUTZ_MODULE_ID } from "./props/props-data.mjs";
+import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from "./props/diorama-adapter.mjs";
+import { initDioramaCompat } from "./diorama/diorama-compat.mjs";
+import { isRutz3Compatible, syncDioramaVisionGuard } from "./diorama/diorama-view-state.mjs";
+import { cancelPropPlacement, closePropBrowser, installPropBrowser, openPropBrowser } from "./props/prop-browser.mjs";
+import { initDioramaIdolShow } from "./shows/idol/show.mjs";
 
 initDioramaCompat();
 installPropBrowser();

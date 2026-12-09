@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { encodeGlbAsset } from "../scripts/glb-asset-pipeline.mjs";
+import { encodeGlbAsset } from "../tools/glb/glb-asset-pipeline.mjs";
 
 function readJson(glb) {
   const view = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);

@@ -1,4 +1,4 @@
-import { MODULE_ID, RUTZ_MODULE_ID } from "./props-data.mjs";
+import { MODULE_ID, RUTZ_MODULE_ID } from "../props/props-data.mjs";
 import { isRutz3Compatible } from "./diorama-view-state.mjs";
 
 const FEATURE_SETTINGS = Object.freeze({

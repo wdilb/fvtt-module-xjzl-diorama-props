@@ -40,7 +40,7 @@ FXMaster 增强和场景光源增强也适用于其他系统。启用场景光�
 
 启用 Rutz Director 后，GM 可点击战术视图浮动工具栏的场记板图标，打开「自定义演出」面板。选中一个可见 Token 后，点击「播放演出」即可播放「偶像演出」，也可用卡片上的复制按钮获取宏命令。面板可拖动标题栏移动。
 
-演出包含环绕镜头、彩色聚光、星尘光带和扩散光环。演出结束时镜头自动回位，也可点击「停止演出」提前结束。镜头由 Director 同步给同场景玩家，舞台灯光仅在演出所在楼层且登场角色可见时显示。
+演出包含环绕镜头、柔光扫台、彗尾星尘和金箔谢幕。演出结束时镜头自动回位，也可点击「停止演出」提前结束。镜头由 Director 同步给同场景玩家，舞台灯光仅在演出所在楼层且登场角色可见时显示。
 
 ## 立体道具
 
@@ -66,6 +66,19 @@ GM 可从战术视图浮动工具栏打开立体道具面板。选择分类后�
 
 房屋按固有比例适配占地，朝向随图块旋转。岩石的默认高度随尺寸档位变化，也可单独调整。立体道具用于场景布置，移动、掩护和交互沿用场景规则。
 
-青瓦朱门默认高 3.75 格，带两段白墙和关闭的双扇门。三间牌坊默认高 4.5 格，三处门洞贯通。可按场景需要另建 Foundry 墙壁或门。使用 `node scripts/generate-chinese-gate-glbs.mjs` 重建模型、图集和预览，使用 `node scripts/validate-chinese-gate-glbs.mjs` 校验。
+青瓦朱门默认高 3.75 格，带两段白墙和关闭的双扇门。三间牌坊默认高 4.5 格，三处门洞贯通。可按场景需要另建 Foundry 墙壁或门。
 
-使用 `node scripts/generate-static-prop-glbs.mjs` 重建四角小凉亭、锦绣宴席桌和盘坐骷髅的模型与预览，使用 `node scripts/validate-static-prop-glbs.mjs` 校验。已摆放的旧骷髅头图块仍可读取原模型和顶视图。
+已摆放的旧骷髅头图块仍可读取原模型和顶视图。
+
+## 开发与测试
+
+- `scripts/main.mjs` 是 Foundry 加载入口。战术视图与兼容适配在 `scripts/diorama/`，道具选择、数据和绘制在 `scripts/props/`。
+- `scripts/shows/panel.mjs` 是共用演出面板，偶像演出位于 `scripts/shows/idol/`。
+- `tools/glb/` 存放素材生成、预览和校验工具。世界数据可能引用 `resource/` 中的路径，整理目录时应保留已有素材路径。
+
+从仓库根目录执行 `node --test` 运行测试。GLB 重建与校验也从根目录执行。
+
+| 素材 | 重建 | 校验 |
+| --- | --- | --- |
+| 青瓦朱门、三间牌坊 | `node tools/glb/generate-chinese-gate-glbs.mjs` | `node tools/glb/validate-chinese-gate-glbs.mjs` |
+| 四角小凉亭、锦绣宴席桌、盘坐骷髅 | `node tools/glb/generate-static-prop-glbs.mjs` | `node tools/glb/validate-static-prop-glbs.mjs` |

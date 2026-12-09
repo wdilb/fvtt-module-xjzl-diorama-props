@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectPlacements, filterManagedPropStandees, installDioramaAdapter, installNativeTileConfigRoute, intersectPlacementRay, placementContainsPoint, requestCurrentDioramaFrame, requestDioramaFrame, restoreTileApiPicker } from "../scripts/diorama-adapter.mjs";
+import { collectPlacements, filterManagedPropStandees, installDioramaAdapter, installNativeTileConfigRoute, intersectPlacementRay, placementContainsPoint, requestCurrentDioramaFrame, requestDioramaFrame, restoreTileApiPicker } from "../scripts/props/diorama-adapter.mjs";
 import {
   checkRutzCompatibility,
   disableTile,
@@ -9,7 +9,7 @@ import {
   MODULE_ID,
   RUTZ_MODULE_ID,
   SUPPORTED_RUTZ_VERSION
-} from "../scripts/props-data.mjs";
+} from "../scripts/props/props-data.mjs";
 
 function withGlobals(values, callback) {
   const keys = Object.keys(values);

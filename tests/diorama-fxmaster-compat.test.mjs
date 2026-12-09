@@ -22,12 +22,12 @@ import {
     resolveFxMasterPictures,
     resolveWeatherKind,
     restoreDioramaOverlayFire
-} from "../scripts/diorama-fxmaster-compat.mjs";
+} from "../scripts/diorama/diorama-fxmaster-compat.mjs";
 import {
     getDioramaRecoilElements,
     installDioramaRendererFxPatch,
     restoreDioramaRendererFxPatch
-} from "../scripts/diorama-compat.mjs";
+} from "../scripts/diorama/diorama-compat.mjs";
 
 function withGlobals(overrides, fn) {
     const keys = Object.keys(overrides);

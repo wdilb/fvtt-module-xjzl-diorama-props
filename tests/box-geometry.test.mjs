@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildBeveledBox } from "../scripts/box-geometry.mjs";
-import { DEFAULT_APPEARANCE, normalizeAppearance } from "../scripts/props-data.mjs";
+import { buildBeveledBox } from "../scripts/props/box-geometry.mjs";
+import { DEFAULT_APPEARANCE, normalizeAppearance } from "../scripts/props/props-data.mjs";
 
 test("箱体顶侧网格输出有效 UV、材质编号与顶点色回退", () => {
   const vertices = buildBeveledBox({

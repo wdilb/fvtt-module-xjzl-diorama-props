@@ -1,5 +1,5 @@
 /** 本模组的 Tile 外观数据及立体道具启停 API。 */
-import { TARGET_RUTZ_VERSION } from "./diorama-view-state.mjs";
+import { TARGET_RUTZ_VERSION } from "../diorama/diorama-view-state.mjs";
 
 export const MODULE_ID = "xjzl-diorama-props";
 export const RUTZ_MODULE_ID = "rutz-diorama";

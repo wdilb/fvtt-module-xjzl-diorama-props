@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { MODULE_ID } from "./props-data.mjs";
-import { BUILTIN_GROUPS, BUILTIN_PRESETS } from "./prop-browser.mjs";
+import { MODULE_ID } from "../../scripts/props/props-data.mjs";
+import { BUILTIN_GROUPS, BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
 import { parseWithRutzGlb, verifyGlbSurface } from "./rutz-glb-validation.mjs";
 
-const assetUrl = (path) => new URL(path.replace(`modules/${MODULE_ID}/`, "../"), import.meta.url);
+const assetUrl = (path) => new URL(path.replace(`modules/${MODULE_ID}/`, "../../"), import.meta.url);
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 for (const [id, category] of [["garden-pavilion", "buildings"], ["banquet-table", "furniture"], ["seated-skeleton", "decor"]]) {
   const preset = BUILTIN_PRESETS.find((entry) => entry.id === id);

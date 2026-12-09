@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { BUILTIN_GROUPS, BUILTIN_PRESETS } from "./prop-browser.mjs";
+import { BUILTIN_GROUPS, BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
 import { DEFAULT_RUTZ_CORE, parseWithRutzGlb, verifyGlbSurface } from "./rutz-glb-validation.mjs";
 
-const ROOT = new URL("../", import.meta.url);
+const ROOT = new URL("../../", import.meta.url);
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const sub = (a, b) => a.map((v, axis) => v - b[axis]);
 const dot = (a, b) => a.reduce((sum, v, axis) => sum + v * b[axis], 0);

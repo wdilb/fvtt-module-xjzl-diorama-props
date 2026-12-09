@@ -1,11 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BUILTIN_PRESETS } from "./prop-browser.mjs";
-import { buildPropGeometry } from "./prop-geometry.mjs";
+import { BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
+import { buildPropGeometry } from "../../scripts/props/prop-geometry.mjs";
 import { encodeGlbAsset } from "./glb-asset-pipeline.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const OUTPUT = resolve(ROOT, "resource/presets/wooden-square-table.glb");
 const SURFACES = [0, 1, 2];
 const SURFACE_NAMES = ["木方桌桌面", "木方桌侧面", "木方桌局部顶面"];

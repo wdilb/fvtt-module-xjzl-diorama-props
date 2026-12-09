@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { syncDioramaVisionGuard, visionMode } from "../scripts/diorama-view-state.mjs";
+import { syncDioramaVisionGuard, visionMode } from "../scripts/diorama/diorama-view-state.mjs";
 
 function withFoundryGlobals(values, callback) {
   const keys = Object.keys(values);

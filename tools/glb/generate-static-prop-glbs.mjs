@@ -4,10 +4,10 @@ import { fileURLToPath } from "node:url";
 import { encodeGlbAsset } from "./glb-asset-pipeline.mjs";
 import { buildGateAtlas, createAtlasMesh } from "./generate-chinese-gate-glbs.mjs";
 import { encodePropPng, renderPropPreview } from "./prop-asset-preview.mjs";
-import { BUILTIN_PRESETS } from "./prop-browser.mjs";
+import { BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
 
 const TAU = 2 * Math.PI;
-const PRESETS = new URL("../resource/presets/", import.meta.url);
+const PRESETS = new URL("../../resource/presets/", import.meta.url);
 const steps = (count, fn) => Array.from({ length: count }, (_, index) => fn(index));
 const unit = (v) => v.map((value) => value / Math.hypot(...v));
 

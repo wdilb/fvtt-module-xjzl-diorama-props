@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getDioramaNumberSetting, getDioramaSetting, registerDioramaSettings } from "../scripts/diorama-settings.mjs";
+import { getDioramaNumberSetting, getDioramaSetting, registerDioramaSettings } from "../scripts/diorama/diorama-settings.mjs";
 
 function withGame(settings, fn) {
   const previous = globalThis.game;

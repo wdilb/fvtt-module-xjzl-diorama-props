@@ -1,7 +1,7 @@
-import { RUTZ_MODULE_ID } from "./props-data.mjs";
-import { isRutz3Compatible, placementMapIsReady, sceneHasMultipleLevels } from "./diorama-view-state.mjs";
-import { drawIdolLights, IDOL_SHOW_DURATION, IDOL_LIGHT_CUES } from "./diorama-idol-lights.mjs";
-import { registerDioramaShowPanel } from "./diorama-show-panel.mjs";
+import { RUTZ_MODULE_ID } from "../../props/props-data.mjs";
+import { isRutz3Compatible, placementMapIsReady, sceneHasMultipleLevels } from "../../diorama/diorama-view-state.mjs";
+import { drawIdolLights, IDOL_SHOW_DURATION, IDOL_LIGHT_CUES } from "./effects.mjs";
+import { registerDioramaShowPanel } from "../panel.mjs";
 
 const DIRECTOR_ID = "rutz-director";
 const CUE_ID = "xjzl-idol-show";
@@ -172,7 +172,7 @@ export function initDioramaIdolShow() {
     if (!game.modules.get(DIRECTOR_ID)?.active || !isRutz3Compatible()) return;
     try {
       // Director 通过宏 API 播放及同步，读取当前时间轴需要它的内部视图状态。
-      ({ getDirectorState } = await import("../../rutz-director/scripts/director-engine.js"));
+      ({ getDirectorState } = await import("../../../../rutz-director/scripts/director-engine.js"));
       const api = game.modules.get(RUTZ_MODULE_ID)?.api;
       if (!api || typeof getDirectorState !== "function" || typeof game.rutzDirector?.play !== "function") return;
 
@@ -210,7 +210,7 @@ export function initDioramaIdolShow() {
       const shows = [{
         id: CUE_ID,
         name: "偶像演出",
-        description: "彩色聚光 · 星尘光带 · 金色谢幕",
+        description: "柔光扫台 · 彗尾星尘 · 金箔谢幕",
         macro: 'await game.modules.get("xjzl-diorama-props").api.playIdolShow();',
         play: () => playIdolShow(api)
       }];
