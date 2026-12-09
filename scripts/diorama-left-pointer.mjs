@@ -9,21 +9,71 @@ function isDioramaToolActive(view) {
         || view._lightOn || view._tileOn || view.cfg.pick?.active?.() || view.cfg.lights?.active?.();
 }
 
-function isTokenSelectTool(view, isActive) {
+function isTokenPointerTool(view, isActive) {
     return isActive() && !isDioramaToolActive(view)
         && globalThis.canvas?.activeLayer === globalThis.canvas?.tokens
-        && globalThis.game?.activeTool === "select";
+        && ["select", "target"].includes(globalThis.game?.activeTool);
+}
+
+function isMeasureToolActive() {
+    return ["measure", "ruler"].includes(globalThis.game?.activeTool);
+}
+
+function isTargetToolActive() {
+    return globalThis.game?.activeTool === "target";
 }
 
 function installTokenSelection(view, isActive, wrap) {
     wrap(view, "_down", original => function (event) {
         const result = original.call(this, event);
+        if (event.button === 0 && event.pointerType !== "touch" && isActive()
+            && isMeasureToolActive() && !isDioramaToolActive(this)) {
+            const drag = this._drag;
+            const hit = drag?.hit;
+            if (drag?.button === 0 && hit?.type === "cell") {
+                drag.tokenId = null;
+                drag.ruler = [hit.col, hit.row];
+                this._ruler = null;
+            } else if (drag?.button === 0 && hit?.type === "token") {
+                const token = this._tokens?.find(candidate => candidate.id === hit.id);
+                if (token) {
+                    drag.tokenId = null;
+                    drag.ruler = [Math.floor(token.x), Math.floor(token.z)];
+                    this._ruler = null;
+                }
+            }
+        }
         if (event.button !== 0 || event.pointerType === "touch" || !isActive()
-            || isDioramaToolActive(this) || globalThis.canvas?.activeLayer !== globalThis.canvas?.tokens) return result;
+            || isDioramaToolActive(this) || globalThis.canvas?.activeLayer !== globalThis.canvas?.tokens
+            || !["select", "target"].includes(globalThis.game?.activeTool)) return result;
 
         const drag = this._drag;
         if (!drag || drag.button !== 0) return result;
-        if (globalThis.game?.activeTool !== "select") return result;
+        if (isTargetToolActive()) {
+            drag.box = false;
+            // 目标工具不移动 Token；Alt 快捷键优先，其次 Ctrl/Cmd 测距，普通左拖才框选。
+            drag.tokenId = null;
+            if (event.altKey) {
+                drag.ruler = null;
+                return result;
+            }
+            if (event.ctrlKey || event.metaKey) {
+                if (!drag.ruler && drag.hit?.type === "token" && this.cfg?.measure !== null) {
+                    const token = this._tokens?.find(candidate => candidate.id === drag.hit.id);
+                    if (token) {
+                        drag.ruler = [Math.floor(token.x), Math.floor(token.z)];
+                        this._ruler = null;
+                    }
+                }
+                return result;
+            }
+            if (typeof this.cfg?.onBoxSelect === "function"
+                && !drag.ruler
+                && (drag.hit?.type === "cell" || drag.hit?.type === "token")) {
+                drag.box = true;
+            }
+            return result;
+        }
 
         // 保留不可编辑模式、修饰键标尺和可拖 Token；空地或不可拖立牌都进入 Rutz 框选。
         drag.box = false;
@@ -35,9 +85,18 @@ function installTokenSelection(view, isActive, wrap) {
     });
 
     wrap(view.cfg, "onBoxSelect", original => function (ids, event) {
-        if (!isTokenSelectTool(view, isActive)) return original.call(this, ids, event);
+        if (!isTokenPointerTool(view, isActive)) return original.call(this, ids, event);
 
         const layer = globalThis.canvas.tokens;
+        if (isTargetToolActive()) {
+            const targets = [...new Set(ids)].filter(id => {
+                const token = layer.get(id);
+                return token?.visible && token.renderable !== false && token.interactive !== false
+                    && (globalThis.game?.user?.isGM || !token.document?.hidden);
+            });
+            layer.setTargets(targets, { mode: event?.shiftKey ? "acquire" : "replace" });
+            return;
+        }
         const selected = new Set(ids);
         if (!event?.shiftKey) {
             for (const token of Array.from(layer.controlled)) {
@@ -52,7 +111,17 @@ function installTokenSelection(view, isActive, wrap) {
     });
 
     wrap(view.cfg, "onCellClick", original => function (col, row, event) {
-        if (!isTokenSelectTool(view, isActive) || event?.ctrlKey || event?.metaKey) {
+        if (isMeasureToolActive() && event?.button === 0 && isActive() && !isDioramaToolActive(view)) return;
+        if (!isTokenPointerTool(view, isActive)) return original.call(this, col, row, event);
+        if (isTargetToolActive() && event?.button === 0) {
+            if (event.altKey) return;
+            if (event.ctrlKey || event.metaKey) return;
+            if (globalThis.game?.settings?.get("core", "leftClickRelease")) {
+                globalThis.canvas.tokens.setTargets([], { mode: "replace" });
+            }
+            return;
+        }
+        if (event?.ctrlKey || event?.metaKey) {
             return original.call(this, col, row, event);
         }
         // 保留 Rutz 可选的空地左键移动；否则按 Foundry 设置处理空地点击选区。
@@ -63,6 +132,18 @@ function installTokenSelection(view, isActive, wrap) {
         if (globalThis.game.settings.get("core", "leftClickRelease") && !event?.shiftKey) {
             globalThis.canvas.tokens.releaseAll();
         }
+    });
+
+    wrap(view.cfg, "onTokenClick", original => function (id, event) {
+        if (isMeasureToolActive() && event?.button === 0 && isActive() && !isDioramaToolActive(view)) return;
+        if (!isTokenPointerTool(view, isActive) || !isTargetToolActive() || event?.button !== 0) {
+            return original.call(this, id, event);
+        }
+        if (event.altKey) return original.call(this, id, event);
+        if (event.ctrlKey || event.metaKey) return;
+        const token = globalThis.canvas?.tokens?.get(id);
+        if (!token || (!globalThis.game?.user?.isGM && token.document?.hidden)) return;
+        token.setTarget(!token.isTargeted, { releaseOthers: !event.shiftKey });
     });
 }
 
@@ -237,7 +318,7 @@ function installTilePlacement(view, isActive, signal, setTilePreview) {
     return clear;
 }
 
-/** 安装 Token 空地框选和图块放置补丁；返回清理函数以便视图关闭时完整撤销。 */
+/** 接入战术视图的 Token 选取、目标、测距和原生图块放置，返回视图关闭时调用的清理函数。 */
 export function installDioramaLeftPointer(view, isActive, setTilePreview = () => {}) {
     if (!view?.cfg || typeof view._down !== "function") return null;
     const controller = new AbortController();

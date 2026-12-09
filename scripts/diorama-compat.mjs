@@ -7,6 +7,7 @@
  * - 所有对第三方模块内部 API 的调用均做判空与异常隔离，外部模块升级变动时自动降级。
  */
 import { DIORAMA_TILE_POINTER, installDioramaLeftPointer } from "./diorama-left-pointer.mjs";
+import { installDioramaMeterUnits } from "./diorama-units.mjs";
 import { areDioramaAuraEffectsEnabled, getSystemViewApi, mixColor, readSystemAuraVisual } from "./diorama-system-bridge.mjs";
 import { getDioramaNumberSetting, getDioramaSetting, registerDioramaSettings } from "./diorama-settings.mjs";
 import {
@@ -40,6 +41,7 @@ let rendererFxRenderer = null;
 let rendererFxPassRenderer = null;
 let lightColorRenderer = null;
 let removeLeftPointer = null;
+let removeMeterUnits = null;
 let fxMasterBridgeView = null;
 let removeFxMasterBridge = null;
 let overlayCanvas = null;
@@ -402,6 +404,8 @@ function onDioramaOpen() {
         return;
     }
     syncDioramaLightColorCompat(view);
+    removeMeterUnits?.();
+    removeMeterUnits = installDioramaMeterUnits(view);
     if (leftPointerView !== view) {
         removeLeftPointer?.();
         removeLeftPointer = installDioramaLeftPointer(view, () => getDioramaView() === view, setTilePlacementPreview);
@@ -447,7 +451,9 @@ function onDioramaClose() {
     // FXMaster 可能包装在兼容层外面；先卸载它，再重试还原被遮住的 Renderer 包装。
     if (renderer) restoreDioramaRendererFxPatch(renderer);
     removeLeftPointer?.();
+    removeMeterUnits?.();
     removeLeftPointer = leftPointerView = null;
+    removeMeterUnits = null;
     stopOverlayLoop();
     stopDioramaHitEffects();
     placementPreview = null;
