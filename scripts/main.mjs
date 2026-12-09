@@ -3,9 +3,11 @@ import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from
 import { initDioramaCompat } from "./diorama-compat.mjs";
 import { isRutz3Compatible, syncDioramaVisionGuard } from "./diorama-view-state.mjs";
 import { cancelPropPlacement, closePropBrowser, installPropBrowser, openPropBrowser } from "./prop-browser.mjs";
+import { initDioramaIdolShow } from "./diorama-idol-show.mjs";
 
 initDioramaCompat();
 installPropBrowser();
+initDioramaIdolShow();
 
 function currentView() {
   return game.modules?.get?.(RUTZ_MODULE_ID)?.api?.view ?? null;
