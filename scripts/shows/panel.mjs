@@ -4,11 +4,13 @@ const PANEL_ICON = '<path d="M4 9h16v11H4zM4 9l-1-4 15-4 1 4-15 4Zm3-5 3 3m3-4 3
 /** 在独立浮窗中显示本模组演出，沿用 Director 的字号、卡片与按钮样式。 */
 export function registerDioramaShowPanel(api, shows, currentShow, stopShow) {
   let panel;
-  let targetName;
+  let leadName;
+  let opponentName;
   let stopButton;
   let showButtons = new Map();
   let pending = false;
   let lastSelection = "";
+  let lastOpponent = "";
   let lastActiveId = null;
   let lastPending = false;
 
@@ -17,12 +19,17 @@ export function registerDioramaShowPanel(api, shows, currentShow, stopShow) {
     const selected = canvas?.tokens?.controlled ?? [];
     const valid = selected.length === 1 && !selected[0].document.hidden;
     const name = valid ? selected[0].document.name : "请在战术视图选中一个 Token";
+    const targets = [...(game.user.targets ?? [])];
+    const opponent = targets.length === 1 && targets[0].id !== selected[0]?.id && !targets[0].document.hidden
+      ? targets[0].document.name : "请指定另一名角色为唯一目标";
     const activeId = currentShow();
-    if (name === lastSelection && activeId === lastActiveId && pending === lastPending) return;
+    if (name === lastSelection && opponent === lastOpponent && activeId === lastActiveId && pending === lastPending) return;
     lastSelection = name;
+    lastOpponent = opponent;
     lastActiveId = activeId;
     lastPending = pending;
-    targetName.textContent = name;
+    leadName.textContent = name;
+    if (opponentName) opponentName.textContent = opponent;
     stopButton.style.display = activeId ? "inline-flex" : "none";
     stopButton.disabled = pending;
     for (const [id, button] of showButtons) {
@@ -34,9 +41,10 @@ export function registerDioramaShowPanel(api, shows, currentShow, stopShow) {
   function close() {
     panel?.remove();
     panel = null;
-    targetName = stopButton = null;
+    leadName = opponentName = stopButton = null;
     showButtons.clear();
     lastSelection = "";
+    lastOpponent = "";
     lastActiveId = null;
     api.setPanelButtonOn?.(PANEL_ID, false);
   }
@@ -90,9 +98,16 @@ export function registerDioramaShowPanel(api, shows, currentShow, stopShow) {
     const target = document.createElement("div");
     target.className = "rd-target-pill";
     target.append(document.createTextNode("登场角色"));
-    targetName = document.createElement("b");
-    target.appendChild(targetName);
+    leadName = document.createElement("b");
+    target.appendChild(leadName);
     toolbar.appendChild(target);
+    if (shows.some((show) => show.requiresTarget)) {
+      const opponent = document.createElement("div");
+      opponent.className = "rd-target-pill";
+      opponentName = document.createElement("b");
+      opponent.append(document.createTextNode("对峙目标"), opponentName);
+      toolbar.appendChild(opponent);
+    }
 
     const scroll = document.createElement("div");
     scroll.className = "rd-dock-scroll";
@@ -188,6 +203,7 @@ export function registerDioramaShowPanel(api, shows, currentShow, stopShow) {
     onClose: close
   });
   Hooks.on("controlToken", refresh);
+  Hooks.on("targetToken", refresh);
   Hooks.on("updateToken", refresh);
   Hooks.on("canvasTearDown", close);
   return { close, refresh };

@@ -1,27 +1,17 @@
 import { RUTZ_MODULE_ID } from "../../props/props-data.mjs";
-import { isRutz3Compatible, placementMapIsReady, sceneHasMultipleLevels } from "../../diorama/diorama-view-state.mjs";
+import { isRutz3Compatible } from "../../diorama/diorama-view-state.mjs";
 import { drawIdolLights, IDOL_SHOW_DURATION, IDOL_LIGHT_CUES } from "./effects.mjs";
 import { registerDioramaShowPanel } from "../panel.mjs";
+import { currentMap, visibleStandee } from "../participants.mjs";
+import { installStandoffFraming, playStandoffShow, STANDOFF_ID } from "../standoff/show.mjs";
+import { createStandoffEffects } from "../standoff/effects.mjs";
 
 const DIRECTOR_ID = "rutz-director";
 const CUE_ID = "xjzl-idol-show";
 let getDirectorState;
 let showPanel;
 
-function currentMap(view) {
-  const scene = canvas?.scene;
-  const levelId = canvas?.level?.id ?? null;
-  if (!canvas?.ready || !placementMapIsReady(view, scene?.id, levelId, scene)) return null;
-  return { sceneId: scene.id, levelId: sceneHasMultipleLevels(scene) ? levelId : null };
-}
-
-// 立牌布局反映客户端实际绘制的 Token 及其楼层和高度。
-function visibleStandee(view, id) {
-  if (!game.user.isGM && !canvas.tokens?.get(id)?.isVisible) return null;
-  const layout = view.renderer?._layoutOf?.(id);
-  if (!layout || layout.t.sensed || layout.t.memory || (layout.t.alpha ?? 1) <= 0) return null;
-  return layout;
-}
+const isCustomShow = (id) => id === CUE_ID || id === STANDOFF_ID;
 
 function buildCue(map, renderer, layout) {
   const { t, base, w } = layout;
@@ -86,12 +76,13 @@ async function playIdolShow(api) {
   return result;
 }
 
-/** 在战术视图开启期间读取 Director 的演出状态，让灯光和镜头使用同一条时间轴。 */
+/** 在战术视图开启期间读取 Director 的时间轴，管理本地演出效果。 */
 function watchView(view, getState, onEnd) {
   let frame;
   let overlay;
   let context;
   let lastCueId = null;
+  const updateStandoffEffects = createStandoffEffects(view);
 
   function removeOverlay() {
     overlay?.remove();
@@ -105,15 +96,19 @@ function watchView(view, getState, onEnd) {
       return;
     }
     frame = requestAnimationFrame(tick);
-    const active = getState(view)?.active;
+    const state = getState(view);
+    const active = state?.active;
     const cue = active?.cue;
-    const currentCueId = cue?.id === CUE_ID ? CUE_ID : null;
+    const elapsed = active ? now - active.startAt : 0;
+    const standoff = cue?.id === STANDOFF_ID;
+    updateStandoffEffects(standoff && state.active === active ? elapsed : null);
+    const id = state?.active?.cue?.id;
+    const currentCueId = isCustomShow(id) ? id : null;
     if (currentCueId !== lastCueId) {
       lastCueId = currentCueId;
       showPanel?.refresh();
     }
     const map = cue?.id === CUE_ID && currentMap(view);
-    const elapsed = active ? now - active.startAt : 0;
     const layout = map && map.sceneId === cue.sceneId && map.levelId === cue.levelId
       && elapsed < IDOL_SHOW_DURATION && visibleStandee(view, cue.focusTargetId);
     if (!layout) {
@@ -163,10 +158,11 @@ function watchView(view, getState, onEnd) {
   return () => {
     cancelAnimationFrame(frame);
     removeOverlay();
+    updateStandoffEffects(null);
   };
 }
 
-/** 仅在 Director 可用时注册 GM 按钮及客户端舞台灯光。 */
+/** 仅在 Director 可用时注册自定义演出面板和客户端效果。 */
 export function initDioramaIdolShow() {
   Hooks.once("ready", async () => {
     if (!game.modules.get(DIRECTOR_ID)?.active || !isRutz3Compatible()) return;
@@ -186,6 +182,8 @@ export function initDioramaIdolShow() {
         const view = api.view;
         if (!view?.root?.isConnected || view.paused || watchedView === view) return;
         stop();
+        const state = getDirectorState(view);
+        if (state) installStandoffFraming(view.renderer, () => getDirectorState(view));
         watchedView = view;
         stopWatching = watchView(view, getDirectorState, stop);
       }
@@ -200,9 +198,9 @@ export function initDioramaIdolShow() {
       });
       Hooks.on("canvasReady", start);
       Hooks.on("canvasTearDown", () => {
-        stop();
         const state = getDirectorState(api.view);
         if (state?.active?.cue?.id === CUE_ID) state.stop({ restoreCamera: true, restoreInstant: true });
+        stop();
       });
       start();
 
@@ -213,11 +211,19 @@ export function initDioramaIdolShow() {
         description: "柔光扫台 · 彗尾星尘 · 金箔谢幕",
         macro: 'await game.modules.get("xjzl-diorama-props").api.playIdolShow();',
         play: () => playIdolShow(api)
+      }, {
+        id: STANDOFF_ID,
+        name: "武侠对峙",
+        description: "冷影暖光 · 逐步收紧的单人正反打 · 风尘",
+        requiresTarget: true,
+        macro: 'await game.modules.get("xjzl-diorama-props").api.playStandoffShow();',
+        play: () => playStandoffShow(api.view)
       }];
       const module = game.modules.get("xjzl-diorama-props");
       module.api = {
         ...(module.api ?? {}),
-        playIdolShow: () => playIdolShow(api)
+        playIdolShow: () => playIdolShow(api),
+        playStandoffShow: () => playStandoffShow(api.view)
       };
       const currentShow = () => {
         const id = getDirectorState(api.view)?.active?.cue?.id;
@@ -227,7 +233,7 @@ export function initDioramaIdolShow() {
         if (currentShow()) game.rutzDirector.stop({ sync: true, restoreCamera: true });
       });
     } catch (error) {
-      console.warn("xjzl-diorama-props | 无法接入 Director 偶像演出", error);
+      console.warn("xjzl-diorama-props | 无法接入 Director 自定义演出", error);
     }
   });
 }
