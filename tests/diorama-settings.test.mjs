@@ -76,7 +76,15 @@ test("兼容设置使用默认值，系统战斗设置受系统开关显示条�
   const state = createSettings();
   withGame(state.settings, () => {
     registerDioramaSettings({ systemHandoff: true });
-    for (const key of ["dioramaHitEffects", "dioramaAuraParticles", "dioramaUltimateRecoil", "dioramaFxMasterBridge", "dioramaOriginalLightColor"]) {
+    for (const key of [
+      "dioramaHitEffects",
+      "dioramaAuraParticles",
+      "dioramaUltimateRecoil",
+      "dioramaFxMasterBridge",
+      "dioramaOriginalLightColor",
+      "dioramaActionSprites",
+      "dioramaDefaultAttackLunge"
+    ]) {
       assert.equal(getDioramaSetting(key), true, `${key} 默认开启`);
       assert.equal(state.definitions.get(`xjzl-diorama-props.${key}`).default, true);
     }
@@ -84,7 +92,7 @@ test("兼容设置使用默认值，系统战斗设置受系统开关显示条�
     assert.equal(getDioramaNumberSetting("dioramaLightTint"), 0.65);
     assert.equal(state.definitions.get("xjzl-diorama-props.dioramaLightGain").default, 1.65);
     assert.equal(state.definitions.get("xjzl-diorama-props.dioramaLightTint").default, 0.65);
-    assert.equal(state.definitions.size, 7);
+    assert.equal(state.definitions.size, 9);
   });
 
   const hidden = createSettings({ parentOverrides: { enableHitEffects: false } });

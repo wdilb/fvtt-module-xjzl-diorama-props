@@ -29,6 +29,28 @@
         "LightTint": {
           "Name": "2.5D 染色权重",
           "Hint": "仅在启用“增强 2.5D 场景光源效果”时生效。设为 0 会关闭地形光源染色，但保留局部亮度和光晕。"
+        },
+        "ActionSprites": {
+          "Name": "2.5D 战斗动作立牌",
+          "Hint": "在斜视战术视图中播放 Token 配置的攻击、运功、受击和绝招动作。出招时可自动面向目标。"
+        },
+        "DefaultAttackLunge": {
+          "Name": "2.5D 未配图攻击前冲微动画",
+          "Hint": "当角色未配置攻击动作图时，在 2.5D 战术视图出招时播放轻量前冲微动画。"
+        }
+      },
+      "ActionSprites": {
+        "Title": "侠界战斗动作（2.5D）",
+        "Hint": "各槽位均可留空。支持透明 WebM、PNG 和静态 WebP。视频从头播放一次。",
+        "Browse": "选择文件",
+        "Clear": "清空",
+        "Scale": "画面缩放",
+        "Placeholder": "可选：WebM 视频或静态立绘路径",
+        "Slots": {
+          "Attack": "攻击动作",
+          "Cast": "运功动作",
+          "Hit": "受击动作",
+          "Ultimate": "绝招演出"
         }
       }
     }

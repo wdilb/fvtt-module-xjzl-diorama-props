@@ -18,6 +18,25 @@ import {
 import { isRutz3Compatible, placementMapIsReady } from "./diorama-view-state.mjs";
 import { deactivateDioramaRenderPass, installDioramaRenderPass } from "./diorama-render-pass.mjs";
 import { installDioramaLightColorCompat, restoreDioramaLightColorCompat } from "./diorama-light-color-compat.mjs";
+import {
+    applyActionSpritesToStandeeLayout,
+    disposeTokenActionSprites,
+    ensureActionMediaReady,
+    hasActiveDioramaActionSprites,
+    isRendererFlatOrUnavailable,
+    isTokenBlockedForAction,
+    resolveActionSlot,
+    stopDioramaActionSlot,
+    stopDioramaActionSprites,
+    triggerDioramaAction,
+    warmSceneActionSprites
+} from "./diorama-action-sprites.mjs";
+import {
+    extendUltimateStageDuration,
+    isUltimateStageActive,
+    startUltimateStage,
+    stopUltimateStage
+} from "./diorama-ultimate-stage.mjs";
 
 const MOD_ID = "rutz-diorama";
 const PATCHED_FOOTPRINT_PICK = Symbol("xjzlDioramaFootprintPickPatched");
@@ -58,6 +77,7 @@ let warnedFlameProgramFailure = false;
 let viewApi = null;
 let unregisterViewProvider = null;
 let pendingMapReadyProbe = null;
+let ultimateTakeoverEpoch = 0;
 
 // 2.5D 立体真气焰冠光环与 3D 受击状态存储
 const auraCellCache = new Map();
@@ -218,9 +238,26 @@ export function initDioramaCompat() {
         });
         globalThis.Hooks.on("canvasTearDown", () => {
             stopDioramaHitEffects();
+            cancelDioramaUltimateTakeovers({ restoreCamera: false });
+            stopDioramaActionSprites({ disposePool: true });
             placementPreview = null;
             clearAuraCaches();
             onDioramaClose();
+        });
+        globalThis.Hooks.on("deleteToken", doc => {
+            disposeTokenActionSprites(doc?.id, getOpenDioramaView()?.renderer);
+        });
+        globalThis.Hooks.on("updateToken", (_doc, change) => {
+            const flags = change?.flags;
+            if ((flags?.["xjzl-diorama-props"] || flags?.["rutz-diorama"]) && isDioramaOpen() && getDioramaSetting("dioramaActionSprites")) {
+                warmSceneActionSprites(getDioramaView(), { enabled: true });
+            }
+        });
+        globalThis.Hooks.on("updateActor", (_doc, change) => {
+            const protoFlags = change?.prototypeToken?.flags;
+            if ((protoFlags?.["xjzl-diorama-props"] || protoFlags?.["rutz-diorama"]) && isDioramaOpen() && getDioramaSetting("dioramaActionSprites")) {
+                warmSceneActionSprites(getDioramaView(), { enabled: true });
+            }
         });
         globalThis.Hooks.on("xjzlDioramaSettingChanged", (name, enabled) => {
             onDioramaSettingChanged(name, enabled);
@@ -255,6 +292,10 @@ function createViewProvider() {
         getHitEffectMode: () => getDioramaSetting("dioramaHitEffects") ? "view" : "skip",
         playHitEffect: spec => getDioramaSetting("dioramaHitEffects") && playDioramaHitEffect(spec),
         stopHitEffects: stopDioramaHitEffects,
+        playActionEffect: spec => handleDioramaActionEffect(spec),
+        stopActionEffects: () => stopDioramaActionSprites(),
+        playUltimateEffect: spec => handleDioramaUltimateEffect(spec),
+        stopUltimateEffects: () => cancelDioramaUltimateTakeovers({ restoreCamera: true }),
         getTokenScreenPoint: getDioramaTokenScreenPoint,
         getUltimateRecoilElements: () => getDioramaSetting("dioramaUltimateRecoil") ? getDioramaRecoilElements() : [],
         setAuraPlacementPreview: setDioramaPlacementPreview,
@@ -264,6 +305,14 @@ function createViewProvider() {
 
 function onDioramaSettingChanged(name, enabled) {
     if (name === "dioramaHitEffects" && !enabled) stopDioramaHitEffects();
+    if (name === "dioramaActionSprites") {
+        if (!enabled) {
+            cancelDioramaUltimateTakeovers({ restoreCamera: true });
+            stopDioramaActionSprites({ disposePool: true });
+        } else if (isDioramaOpen()) {
+            warmSceneActionSprites(getDioramaView(), { enabled: true });
+        }
+    }
     if (name === "dioramaUltimateRecoil") viewApi?.notifyVisualSettingChanged?.("ultimateRecoil", enabled);
     if (name === "dioramaAuraParticles") {
         aura3DParticleStates.clear();
@@ -435,11 +484,14 @@ function onDioramaOpen() {
     if (getDioramaView() === view) {
         ensureOverlayCanvas(view);
         syncOverlayLoop();
+        warmSceneActionSprites(view, { enabled: getDioramaSetting("dioramaActionSprites") });
     }
 }
 
 function onDioramaClose() {
     stopDioramaMapReadyProbe();
+    cancelDioramaUltimateTakeovers({ restoreCamera: false });
+    stopDioramaActionSprites({ disposePool: true });
     const renderer = rendererFxRenderer;
     if (lightColorRenderer) restoreDioramaLightColorCompat(lightColorRenderer);
     lightColorRenderer = null;
@@ -1050,9 +1102,12 @@ export function installDioramaRendererFxPatch(renderer) {
         const origStandeeLayout = proto._standeeLayout;
         proto._standeeLayout = function xjzlDioramaStandeeLayout(cam, ...rest) {
             const layout = origStandeeLayout.call(this, cam, ...rest);
-            if (!Array.isArray(layout) || activeStandeeReactions.size === 0) return layout;
+            if (!Array.isArray(layout)) return layout;
 
             const now = performance.now();
+            applyActionSpritesToStandeeLayout(this, layout, cam, now);
+            if (activeStandeeReactions.size === 0) return layout;
+
             const camRight = cam?.right ?? [1, 0, 0];
             for (const L of layout) {
                 const t = L?.t;
@@ -1205,6 +1260,8 @@ export function installDioramaRendererFxPatch(renderer) {
         proto.needsFrame = function xjzlDioramaNeedsFrame(...rest) {
             return Boolean(origNeedsFrame.call(this, ...rest))
                 || pruneExpiredStandeeReactions()
+                || hasActiveDioramaActionSprites()
+                || isUltimateStageActive()
                 || hasAnimated3DAuras(this);
         };
     }
@@ -2928,6 +2985,19 @@ export function playDioramaHitEffect(spec) {
     const view = getDioramaView();
     if (view) view._wakeAt = now;
 
+    if (getDioramaSetting("dioramaActionSprites")) {
+        triggerDioramaAction({
+            view,
+            token,
+            targetTokens: [],
+            slot: "hit",
+            photosafe,
+            enabled: true,
+            allowDefaultLunge: false,
+            now
+        });
+    }
+
     // 3. 光敏模式不创建刺眼刀光闪烁，仅立牌轻柔呼吸变色
     if (photosafe) return true;
 
@@ -3016,6 +3086,136 @@ export function stopDioramaHitEffects() {
     activeStandeeReactions.clear();
     for (const fx of activeHitEffects) releaseHitCanvas(fx);
     activeHitEffects.length = 0;
+}
+
+/** 处理系统广播的 2.5D 战斗出招动作（攻击 / 运功）。 */
+export function handleDioramaActionEffect(spec) {
+    if (!isDioramaOpen() || !spec?.token) return false;
+    if (!getDioramaSetting("dioramaActionSprites")) return false;
+    const result = triggerDioramaAction({
+        view: getDioramaView(),
+        token: spec.token,
+        targetTokens: spec.targetTokens,
+        slot: spec.kind === "cast" ? "cast" : "attack",
+        moveName: spec.moveName,
+        photosafe: Boolean(spec.photosafe),
+        enabled: true,
+        allowDefaultLunge: getDioramaSetting("dioramaDefaultAttackLunge")
+    });
+    return result.started;
+}
+
+export function cancelDioramaUltimateTakeovers({ restoreCamera = true } = {}) {
+    ultimateTakeoverEpoch++;
+    stopUltimateStage({ restoreCamera });
+    stopDioramaActionSlot("ultimate");
+}
+
+function getValidUltimateContext(token, expectedView = null) {
+    if (!isDioramaOpen() || !getDioramaSetting("dioramaActionSprites")) return null;
+    const view = getDioramaView();
+    if (!view || (expectedView && view !== expectedView) || isRendererFlatOrUnavailable(view.renderer)) return null;
+    if (isTokenBlockedForAction(token, { renderer: view.renderer })) return null;
+    return view;
+}
+
+const ULTIMATE_PLAY_CONFIRM_TIMEOUT_MS = 1200;
+
+function startDioramaUltimateTakeover(view, spec, reduced, epoch) {
+    let stage = null;
+    let finished = false;
+    let settleWait = null;
+    const result = triggerDioramaAction({
+        view,
+        token: spec.token,
+        targetTokens: spec.targetTokens,
+        slot: "ultimate",
+        moveName: spec.moveName,
+        photosafe: reduced,
+        enabled: true,
+        allowDefaultLunge: false,
+        onFinish: () => {
+            finished = true;
+            if (stage) stopUltimateStage({ restoreCamera: true, stage });
+            settleWait?.(false);
+        },
+        onDurationChange: nextDurationMs => {
+            if (stage) extendUltimateStageDuration(stage, nextDurationMs);
+        }
+    });
+    if (!result.started) return false;
+
+    const openStage = () => {
+        stage = startUltimateStage(view, {
+            token: spec.token,
+            moveName: spec.moveName,
+            durationMs: result.duration,
+            reduced
+        });
+        return true;
+    };
+
+    if (!result.playPromise) {
+        return openStage();
+    }
+
+    return new Promise(resolve => {
+        let settled = false;
+        let playTimeout = 0;
+        const settle = ok => {
+            if (settled) return;
+            settled = true;
+            settleWait = null;
+            if (playTimeout) globalThis.clearTimeout?.(playTimeout);
+            if (!ok) result.cancel?.();
+            resolve(ok);
+        };
+        settleWait = settle;
+        // 若 video.play() 长期未兑现或期间动作被停止/超时，短超时后解除系统队列阻塞并回退全屏
+        playTimeout = globalThis.setTimeout?.(() => settle(false), ULTIMATE_PLAY_CONFIRM_TIMEOUT_MS) ?? 0;
+
+        result.playPromise.then(played => {
+            if (settled) return;
+            if (!played || finished || epoch !== ultimateTakeoverEpoch || !getValidUltimateContext(spec.token, view)) {
+                settle(false);
+                return;
+            }
+            settle(openStage());
+        });
+    });
+}
+
+/**
+ * 处理系统绝招演出接管请求：
+ * - 仅当 2.5D 视图激活、设置开启、未处于俯视/倒地且配置了可用 `ultimate` 动作媒体时接管并返回 `true`；
+ * - 若首次加载尚未就绪则短暂等待首帧确认；若等待期间媒体配置变更、收到停止/关闭请求或视频 `play()` 拒绝，则回退全屏演出。
+ */
+export function handleDioramaUltimateEffect(spec) {
+    if (!spec?.token) return false;
+    const view = getValidUltimateContext(spec.token);
+    if (!view) return false;
+    const doc = spec.token.document ?? spec.token;
+    const expectedSrc = resolveActionSlot(doc, "ultimate").src;
+    if (!expectedSrc) return false;
+
+    const reduced = Boolean(spec.reduced ?? spec.photosafe);
+    const readiness = ensureActionMediaReady(view, spec.token, "ultimate");
+    if (readiness === false) return false;
+
+    const epoch = ++ultimateTakeoverEpoch;
+    if (readiness === true) {
+        return startDioramaUltimateTakeover(view, spec, reduced, epoch);
+    }
+
+    return readiness.then(ok => {
+        if (!ok || epoch !== ultimateTakeoverEpoch) return false;
+        const currentView = getValidUltimateContext(spec.token, view);
+        if (!currentView) return false;
+        // 防止等待 A 素材首帧期间配置被改成 B 素材，导致未就绪的 B 顶替确认接管
+        const currentSrc = resolveActionSlot(spec.token.document ?? spec.token, "ultimate").src;
+        if (currentSrc !== expectedSrc) return false;
+        return startDioramaUltimateTakeover(currentView, spec, reduced, epoch);
+    });
 }
 
 const RING_CURVE_SHARP = [{ time: 0, value: 0.42 }, { time: 0.1, value: 1.08 }, { time: 0.3, value: 1 }, { time: 1, value: 0.94 }];

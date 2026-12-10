@@ -50,6 +50,18 @@ const FEATURE_SETTINGS = Object.freeze({
     hintKey: "XJZL.DioramaProps.Settings.LightTint.Hint",
     type: Number,
     range: { min: 0, max: 1, step: 0.05 }
+  },
+  dioramaActionSprites: {
+    name: "2.5D 战斗动作立牌",
+    hint: "在斜视战术视图中播放 Token 配置的攻击、运功、受击和绝招动作。出招时可自动面向目标。",
+    nameKey: "XJZL.DioramaProps.Settings.ActionSprites.Name",
+    hintKey: "XJZL.DioramaProps.Settings.ActionSprites.Hint"
+  },
+  dioramaDefaultAttackLunge: {
+    name: "2.5D 未配图攻击前冲微动画",
+    hint: "当角色未配置攻击动作图时，在 2.5D 战术视图出招时播放轻量前冲微动画。",
+    nameKey: "XJZL.DioramaProps.Settings.DefaultAttackLunge.Name",
+    hintKey: "XJZL.DioramaProps.Settings.DefaultAttackLunge.Hint"
   }
 });
 
@@ -214,6 +226,14 @@ export function registerDioramaSettings({ systemHandoff = false, onFxMasterChang
   });
   registerSetting("dioramaLightGain", FEATURE_SETTINGS.dioramaLightGain, { show: rutz3Active, defaultValue: 1.65 });
   registerSetting("dioramaLightTint", FEATURE_SETTINGS.dioramaLightTint, { show: rutz3Active, defaultValue: 0.65 });
+  registerSetting("dioramaActionSprites", FEATURE_SETTINGS.dioramaActionSprites, {
+    show: rutz3Active && newSystem,
+    defaultValue: true
+  });
+  registerSetting("dioramaDefaultAttackLunge", FEATURE_SETTINGS.dioramaDefaultAttackLunge, {
+    show: rutz3Active && newSystem,
+    defaultValue: true
+  });
 
   if (!registerFxMaster || !rutz3Active || !fxMasterActive) return false;
   const key = "dioramaFxMasterBridge";
