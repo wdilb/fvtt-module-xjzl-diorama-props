@@ -937,21 +937,32 @@ function getActionSpriteAppClass() {
       }
     }
 
+    /** 关闭时暂停预览，保留当前画面直到窗口移除。 */
     async close(options) {
       const video = this.element?.querySelector?.("[data-preview-media] video");
       if (video) {
         try {
           video.pause?.();
-          video.removeAttribute?.("src");
-          video.load?.();
         } catch {
-          // 忽略关闭时媒体清理异常
+          // 忽略关闭时暂停预览视频异常
         }
       }
       if (this.context?.targetKey && openConfigApps.get(this.context.targetKey) === this) {
         openConfigApps.delete(this.context.targetKey);
       }
-      return super.close(options);
+      try {
+        return await super.close(options);
+      } finally {
+        if (video) {
+          try {
+            video.pause?.();
+            video.removeAttribute?.("src");
+            video.load?.();
+          } catch {
+            // 忽略关闭时媒体清理异常
+          }
+        }
+      }
     }
   };
 

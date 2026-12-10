@@ -234,8 +234,8 @@
   --xjzl-brass: #c9a24a;
   --xjzl-brass-hi: #f0d38a;
   box-sizing: border-box;
-  max-width: calc(100vw - 24px) !important;
-  max-height: calc(100vh - 24px) !important;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
   color: var(--xjzl-text);
 }
 

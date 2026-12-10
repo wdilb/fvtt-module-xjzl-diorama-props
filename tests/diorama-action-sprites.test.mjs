@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   ACTION_PRIORITY,
@@ -1702,4 +1703,65 @@ test("模组先于 Rutz 收到 renderTokenConfig 时等待本轮钩子挂入标�
       else globalThis[k] = v;
     }
   }
+});
+
+test("配置窗口关闭后才释放预览视频", async () => {
+  const src = "assets/test-atk.webm";
+  const video = {
+    src,
+    paused: false,
+    reloaded: false,
+    pause() { this.paused = true; },
+    removeAttribute(name) {
+      assert.equal(name, "src");
+      this.src = "";
+    },
+    load() { this.reloaded = true; }
+  };
+  let finishClose;
+  const closing = new Promise(resolve => { finishClose = resolve; });
+
+  class AnimatedApplication {
+    element = {
+      querySelector: selector => selector === "[data-preview-media] video" ? video : null
+    };
+
+    render() {}
+
+    async close() {
+      await closing;
+      this.element = null;
+      return this;
+    }
+  }
+
+  const previousFoundry = globalThis.foundry;
+  globalThis.foundry = { applications: { api: { ApplicationV2: AnimatedApplication } } };
+  try {
+    const doc = { uuid: "Scene.1.Token.tok-close-anim", documentName: "Token" };
+    const context = resolveActionSpriteTargetContext({ document: doc });
+    const app = openActionSpriteConfigWindow({ context });
+
+    const closePromise = app.close();
+    assert.equal(video.paused, true);
+    assert.equal(video.src, src);
+    assert.equal(video.reloaded, false);
+
+    finishClose();
+    assert.equal(await closePromise, app);
+    assert.equal(app.element, null);
+    assert.equal(video.src, "");
+    assert.equal(video.reloaded, true);
+  } finally {
+    finishClose();
+    if (previousFoundry === undefined) delete globalThis.foundry;
+    else globalThis.foundry = previousFoundry;
+  }
+});
+
+test("动作配置窗口的尺寸上限允许 Foundry 通过行内样式覆盖", () => {
+  const css = readFileSync(new URL("../styles/diorama-action-sprites.css", import.meta.url), "utf8");
+  const rule = css.match(/\.application\.xjzl-action-sprites-window\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(rule, /max-width\s*:[^;!]+;/);
+  assert.match(rule, /max-height\s*:[^;!]+;/);
 });
