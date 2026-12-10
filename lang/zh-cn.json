@@ -41,16 +41,46 @@
       },
       "ActionSprites": {
         "Title": "侠界战斗动作（2.5D）",
-        "Hint": "各槽位均可留空。支持透明 WebM、PNG 和静态 WebP。视频从头播放一次。",
+        "Hint": "各槽位均可留空。战斗中视频从头播放一次，PNG、GIF 和 WebP 按静态图片显示。",
         "Browse": "选择文件",
         "Clear": "清空",
         "Scale": "画面缩放",
+        "ResetScale": "重置为 100%",
         "Placeholder": "可选：WebM 视频或静态立绘路径",
+        "OpenConfig": "配置与预览",
+        "ConfiguredCount": "已配置 {count}/4",
+        "EmptyCount": "未配置",
+        "EmptySlot": "未设置",
+        "ScopeActor": "角色共享",
+        "ScopeToken": "仅此指示物",
+        "ScopeProto": "原型指示物",
+        "ScopeHint": "这里选择保存位置。当前指示物的生效归属由「战棋」标签页的「应用于」设置决定。",
+        "PreviewTitle": "实时预览",
+        "PreviewEmpty": "当前槽位尚未配置动作素材",
+        "PreviewEmptySub": "选择文件或输入素材路径即可预览。",
+        "PreviewError": "无法加载该媒体文件，请检查路径或格式。",
+        "Replay": "重播一次",
+        "Loop": "循环播放",
+        "CompareIdle": "对照待机立牌",
+        "VideoTag": "视频",
+        "ImageTag": "图片",
+        "UnsavedHint": "有未保存的修改",
+        "ClearAll": "全部清空",
+        "Cancel": "取消",
+        "Save": "保存配置",
+        "SavedNotice": "已保存 2.5D 战斗动作配置。",
+        "SaveError": "保存 2.5D 战斗动作配置失败。",
         "Slots": {
           "Attack": "攻击动作",
           "Cast": "运功动作",
           "Hit": "受击动作",
           "Ultimate": "绝招演出"
+        },
+        "ShortSlots": {
+          "Attack": "攻击",
+          "Cast": "运功",
+          "Hit": "受击",
+          "Ultimate": "绝招"
         }
       }
     }

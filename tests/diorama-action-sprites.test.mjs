@@ -41,7 +41,13 @@ import {
   startUltimateStage,
   stopUltimateStage
 } from "../scripts/diorama/diorama-ultimate-stage.mjs";
-import { installActionSpriteConfigTab } from "../scripts/diorama/diorama-sprite-config.mjs";
+import {
+  formatMediaBasename,
+  installActionSpriteConfigTab,
+  openActionSpriteConfigWindow,
+  readActionSpritesForMode,
+  resolveActionSpriteTargetContext
+} from "../scripts/diorama/diorama-sprite-config.mjs";
 import { MODULE_ID } from "../scripts/props/props-data.mjs";
 
 test("actionSprites Flag 规范化与边界兜底", () => {
@@ -846,11 +852,11 @@ test("预热按当前楼层与可见范围筛选，跳过迷雾外与其他楼�
   });
 });
 
-test("Token 配置 UI 切换归属保留独立草稿且不冒泡触发 Rutz 改动标记", () => {
+test("Token 配置紧凑入口切换归属更新摘要且不冒泡触发 Rutz 改动标记，独立窗口可预览并持久化保存", async () => {
   const hooks = new Map();
-  let rutzInputTouches = 0;
-  let rutzChangeTouches = 0;
+  let rutzClickTouches = 0;
   const actorUpdates = [];
+  const tokenUpdates = [];
 
   class FakeElement {
     constructor(tag) {
@@ -862,13 +868,37 @@ test("Token 配置 UI 切换归属保留独立草稿且不冒泡触发 Rutz 改�
       this.parentElement = null;
       this.listeners = new Map();
       this.value = "";
+      this.textContent = "";
       this.checked = false;
       this.disabled = false;
+      this.hidden = false;
       this.isConnected = true;
+      this.style = {
+        props: new Map(),
+        setProperty: (k, v) => this.style.props.set(k, v)
+      };
+      this.classList = {
+        toggle: (cls, force) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          const shouldAdd = force === undefined ? !set.has(cls) : Boolean(force);
+          if (shouldAdd) set.add(cls);
+          else set.delete(cls);
+          this.className = [...set].join(" ");
+        },
+        contains: cls => this.className.split(/\s+/).includes(cls)
+      };
     }
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
     getAttribute(k) { return this.attributes.get(k) ?? null; }
     appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
+    replaceChildren(...nodes) {
+      this.children = [];
+      for (const n of nodes) if (n) this.appendChild(n);
+    }
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some(c => c.contains?.(node));
+    }
     remove() {
       if (!this.parentElement) return;
       this.parentElement.children = this.parentElement.children.filter(c => c !== this);
@@ -878,22 +908,6 @@ test("Token 配置 UI 切换归属保留独立草稿且不冒泡触发 Rutz 改�
       const key = `${type}:${capture ? "cap" : "bub"}`;
       if (!this.listeners.has(key)) this.listeners.set(key, []);
       this.listeners.get(key).push(fn);
-    }
-    dispatchEvent(event) {
-      event.target ??= this;
-      let stopped = false;
-      event.stopPropagation = () => { stopped = true; };
-      event.preventDefault = () => {};
-      const path = [];
-      for (let cur = this; cur; cur = cur.parentElement) path.push(cur);
-      for (const node of [...path].reverse()) {
-        for (const fn of node.listeners.get(`${event.type}:cap`) ?? []) fn(event);
-      }
-      if (!event.bubbles) return;
-      for (const node of path) {
-        for (const fn of node.listeners.get(`${event.type}:bub`) ?? []) fn(event);
-        if (stopped) break;
-      }
     }
     dispatchEvent(event) {
       event.target ??= this;
@@ -915,6 +929,13 @@ test("Token 配置 UI 切换归属保留独立草稿且不冒泡触发 Rutz 改�
       for (let cur = this; cur; cur = cur.parentElement) {
         if (selector === "form" && cur.tagName === "FORM") return cur;
         if (selector === "[data-target]" && cur.dataset?.target) return cur;
+        if (selector === "[data-action-open]" && cur.dataset?.actionOpen) return cur;
+        if (selector === "[data-action-open-slot]" && cur.dataset?.actionOpenSlot) return cur;
+        if (selector === "[data-slot-card]" && cur.dataset?.slotCard) return cur;
+        if (selector === "[data-slot-clear]" && cur.dataset?.slotClear) return cur;
+        if (selector === "[data-slot-scale-reset]" && cur.dataset?.slotScaleReset) return cur;
+        if (selector === "[data-act]" && cur.dataset?.act) return cur;
+        if (selector === "[data-win-mode]" && cur.dataset?.winMode) return cur;
       }
       return null;
     }
@@ -926,11 +947,16 @@ test("Token 配置 UI 切换归属保留独立草稿且不冒泡触发 Rutz 改�
         if (selector.includes("rdio-sprite-tab")) return el.className.includes("rdio-sprite-tab") && el.dataset.tab === "rdioSprite";
         if (selector.includes('data-target="actor"')) return el.dataset.target === "actor";
         if (selector.includes("spriteOwn")) return el.name === "flags.rutz-diorama.spriteOwn";
-        if (selector.startsWith(`[name^="flags.${MODULE_ID}.actionSprites."]`)) return String(el.name ?? "").startsWith(`flags.${MODULE_ID}.actionSprites.`);
-        const m = selector.match(/^\[(data-[a-z-]+)="([^"]+)"\]$/);
+        if (selector === "[data-slot-card]") return Boolean(el.dataset?.slotCard);
+        if (selector === "[data-win-mode]") return Boolean(el.dataset?.winMode);
+        if (selector === "input, button") return el.tagName === "INPUT" || el.tagName === "BUTTON";
+        if (selector === ".xjzl-as-shell") return el.className.includes("xjzl-as-shell");
+        if (selector === "[data-preview-media] video") return el.tagName === "VIDEO" && Boolean(el.parentElement?.dataset?.previewMedia);
+        if (selector === "[data-preview-media] img") return el.tagName === "IMG" && Boolean(el.parentElement?.dataset?.previewMedia);
+        const m = selector.match(/^\[(data-[a-z-]+)(?:="([^"]+)")?\]$/);
         if (m) {
           const camel = m[1].slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-          return el.dataset?.[camel] === m[2];
+          return m[2] === undefined ? el.dataset?.[camel] !== undefined : el.dataset?.[camel] === m[2];
         }
         return false;
       };
@@ -944,35 +970,107 @@ test("Token 配置 UI 切换归属保留独立草稿且不冒泡触发 Rutz 改�
       return out;
     }
     set innerHTML(html) {
-      // 解析出关键字段节点，便于验证读写、禁用和事件冒泡隔离
+      this._rawHtml = html;
       this.children = [];
-      const slotKeys = ["attack", "cast", "hit", "ultimate"];
-      for (const key of slotKeys) {
-        const srcMatch = html.match(new RegExp(`name="flags\\.${MODULE_ID}\\.actionSprites\\.slots\\.${key}\\.src"\\s+value="([^"]*)"`));
-        const scaleMatch = html.match(new RegExp(`name="flags\\.${MODULE_ID}\\.actionSprites\\.slots\\.${key}\\.scale"[\\s\\S]*?value="([^"]*)"`));
-        const srcEl = new FakeElement("input");
-        srcEl.name = `flags.${MODULE_ID}.actionSprites.slots.${key}.src`;
-        srcEl.dataset.actionSrc = key;
-        srcEl.value = srcMatch?.[1] ?? "";
-        const scaleEl = new FakeElement("input");
-        scaleEl.name = `flags.${MODULE_ID}.actionSprites.slots.${key}.scale`;
-        scaleEl.dataset.actionScale = key;
-        scaleEl.value = scaleMatch?.[1] ?? "1";
-        const outEl = new FakeElement("output");
-        outEl.dataset.actionScaleOut = key;
-        this.appendChild(srcEl);
-        this.appendChild(scaleEl);
-        this.appendChild(outEl);
+      const openBtnMatch = html.match(/data-action-open="1"/);
+      if (openBtnMatch) {
+        const openBtn = new FakeElement("button");
+        openBtn.dataset.actionOpen = "1";
+        this.appendChild(openBtn);
+        for (const m of html.matchAll(/data-action-open-slot="([a-z]+)"[^>]*>[\s\S]*?<span class="xjzl-as-pill__file">([^<]*)<\/span>/g)) {
+          const pill = new FakeElement("button");
+          pill.dataset.actionOpenSlot = m[1];
+          pill.textContent = m[2];
+          this.appendChild(pill);
+        }
+        return;
+      }
+
+      if (html.includes("xjzl-as-shell")) {
+        const stage = new FakeElement("div");
+        stage.dataset.previewStage = "1";
+        const media = new FakeElement("div");
+        media.dataset.previewMedia = "1";
+        const meta = new FakeElement("span");
+        meta.dataset.previewMeta = "1";
+        const scalePill = new FakeElement("span");
+        scalePill.dataset.previewScalePill = "1";
+        const dirtyHint = new FakeElement("span");
+        dirtyHint.dataset.dirtyHint = "1";
+        dirtyHint.hidden = true;
+        stage.appendChild(media);
+        this.appendChild(stage);
+        this.appendChild(meta);
+        this.appendChild(scalePill);
+        this.appendChild(dirtyHint);
+
+        for (const m of html.matchAll(/data-win-mode="(actor|token)"/g)) {
+          const btn = new FakeElement("button");
+          btn.dataset.winMode = m[1];
+          this.appendChild(btn);
+        }
+        for (const key of ["attack", "cast", "hit", "ultimate"]) {
+          const card = new FakeElement("div");
+          card.dataset.slotCard = key;
+          const srcMatch = html.match(new RegExp(`value="([^"]*)"[^>]*data-slot-src="${key}"`));
+          const scaleMatch = html.match(new RegExp(`value="([^"]*)"[^>]*data-slot-scale="${key}"`));
+          const srcEl = new FakeElement("input");
+          srcEl.dataset.slotSrc = key;
+          srcEl.value = srcMatch?.[1] ?? "";
+          const scaleEl = new FakeElement("input");
+          scaleEl.dataset.slotScale = key;
+          scaleEl.value = scaleMatch?.[1] ?? "1";
+          const outEl = new FakeElement("output");
+          outEl.dataset.slotScaleOut = key;
+          const tagEl = new FakeElement("span");
+          tagEl.dataset.slotTag = key;
+          const clearBtn = new FakeElement("button");
+          clearBtn.dataset.slotClear = key;
+          card.appendChild(srcEl);
+          card.appendChild(scaleEl);
+          card.appendChild(outEl);
+          card.appendChild(tagEl);
+          card.appendChild(clearBtn);
+          this.appendChild(card);
+        }
+        const saveBtn = new FakeElement("button");
+        saveBtn.dataset.act = "save";
+        this.appendChild(saveBtn);
       }
     }
+  }
+
+  class FakeApplicationV2 {
+    constructor(opts = {}) {
+      this.options = opts;
+      this.element = new FakeElement("div");
+      this.rendered = false;
+    }
+    async render() {
+      const html = await this._renderHTML();
+      this._replaceHTML(html, this.element);
+      if (!this._firstRendered) {
+        this._firstRendered = true;
+        this._onFirstRender?.({}, {});
+      }
+      this.rendered = true;
+      return this;
+    }
+    async close() {
+      this.rendered = false;
+      this.element.isConnected = false;
+      return this;
+    }
+    bringToFront() {}
   }
 
   const form = new FakeElement("form");
   const rutzPanel = new FakeElement("div");
   rutzPanel.className = "tab rdio-sprite-tab";
   rutzPanel.dataset.tab = "rdioSprite";
-  rutzPanel.addEventListener("input", () => { rutzInputTouches++; });
-  rutzPanel.addEventListener("change", () => { rutzChangeTouches++; });
+  rutzPanel.addEventListener("click", ev => {
+    if (!ev.target.closest?.("[data-target]")) rutzClickTouches++;
+  });
 
   const ownBox = new FakeElement("input");
   ownBox.name = "flags.rutz-diorama.spriteOwn";
@@ -986,68 +1084,476 @@ test("Token 配置 UI 切换归属保留独立草稿且不冒泡触发 Rutz 改�
   rutzPanel.appendChild(tokenBtn);
   form.appendChild(rutzPanel);
 
-  // 模拟 Rutz 按钮点击同步 spriteOwn
   rutzPanel.addEventListener("click", ev => {
     const btn = ev.target.closest("[data-target]");
     if (btn) ownBox.checked = btn.dataset.target === "token";
   });
 
   const baseActor = {
+    id: "actor-ui-1",
+    name: "程遗青",
+    isOwner: true,
     prototypeToken: {
       flags: {
         "rutz-diorama": { spriteShared: true },
-        [MODULE_ID]: { actionSprites: { version: 1, slots: { attack: { src: "actor-atk.webm", scale: 1 } } } }
+        [MODULE_ID]: { actionSprites: { version: 1, slots: { attack: { src: "assets/%E5%89%91%E6%B0%94.webm", scale: 1 } } } }
       }
     },
     update(data) {
       actorUpdates.push(data);
+      const next = data?.[`prototypeToken.flags.${MODULE_ID}.actionSprites`];
+      if (next) baseActor.prototypeToken.flags[MODULE_ID].actionSprites = next;
       return Promise.resolve();
     }
   };
   const doc = {
+    id: "token-ui-1",
+    uuid: "Scene.1.Token.token-ui-1",
+    name: "程遗青",
     documentName: "Token",
     actorId: "actor-ui-1",
     flags: {
       "rutz-diorama": { spriteOwn: false },
       [MODULE_ID]: { actionSprites: { version: 1, slots: { attack: { src: "token-atk.webm", scale: 1.2 } } } }
+    },
+    update(data) {
+      tokenUpdates.push(data);
+      const next = data?.[`flags.${MODULE_ID}.actionSprites`];
+      if (next) doc.flags[MODULE_ID].actionSprites = next;
+      return Promise.resolve();
     }
   };
 
+  assert.equal(formatMediaBasename("assets/%E5%89%91%E6%B0%94.webm?v=1"), "剑气.webm");
+
   globalThis.HTMLElement ??= FakeElement;
-  withMockEnv({
-    HTMLElement: FakeElement,
-    document: { createElement: tag => new FakeElement(tag) },
-    Hooks: { on: (name, fn) => { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(fn); } },
-    game: {
-      actors: new Map([["actor-ui-1", baseActor]]),
-      modules: { get: id => id === "rutz-diorama" ? { active: true } : null }
-    }
-  }, () => {
+  const prev = {
+    HTMLElement: globalThis.HTMLElement,
+    document: globalThis.document,
+    foundry: globalThis.foundry,
+    Hooks: globalThis.Hooks,
+    game: globalThis.game
+  };
+  globalThis.HTMLElement = FakeElement;
+  globalThis.document = { createElement: tag => new FakeElement(tag) };
+  globalThis.foundry = { applications: { api: { ApplicationV2: FakeApplicationV2 } } };
+  globalThis.Hooks = { on: (name, fn) => { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(fn); } };
+  globalThis.game = {
+    user: { isGM: true },
+    actors: new Map([["actor-ui-1", baseActor]]),
+    modules: { get: id => id === "rutz-diorama" ? { active: true } : null }
+  };
+
+  let app = null;
+  try {
     installActionSpriteConfigTab();
     const renderCbs = hooks.get("renderTokenConfig") ?? [];
     for (const cb of renderCbs) cb({ document: doc }, form);
 
     const section = rutzPanel.querySelector('[data-xjzl-action-sprites="1"]');
     assert.ok(section);
-    const atkInput = section.querySelector('[data-action-src="attack"]');
-    assert.equal(atkInput.value, "actor-atk.webm");
+    // 摘要条展示解码后的文件名，且点击入口按钮不会冒泡触发 Rutz 点击监听
+    const atkPill = section.querySelector('[data-action-open-slot="attack"]');
+    assert.equal(atkPill.textContent, "剑气.webm");
 
-    // 1. 在“角色共享”模式下修改 attack 槽位：不得冒泡触发 Rutz 的 input/change
-    atkInput.value = "actor-edited.webm";
-    atkInput.dispatchEvent({ type: "input", bubbles: true });
-    atkInput.dispatchEvent({ type: "change", bubbles: true });
-    assert.equal(rutzInputTouches, 0);
-    assert.equal(rutzChangeTouches, 0);
+    atkPill.dispatchEvent({ type: "click", bubbles: true });
+    assert.equal(rutzClickTouches, 0, "点击动作入口不得冒泡触发 Rutz 容器事件");
 
-    // 2. 切到“仅此 Token”：立即回显 Token 自身原配置（不被 actor 草稿污染），且提交时写入表单的是 token 原值
+    await Promise.resolve();
+    const context = resolveActionSpriteTargetContext({ document: doc });
+    app = openActionSpriteConfigWindow({ context, initialMode: "actor", initialSlot: "attack" });
+    await app.render();
+    assert.ok(app && app.rendered);
+
+    // 在独立窗口中编辑攻击动作与缩放并预览，然后保存到角色原型
+    const srcEl = app.element.querySelector('[data-slot-src="attack"]');
+    const scaleEl = app.element.querySelector('[data-slot-scale="attack"]');
+    const stage = app.element.querySelector('[data-preview-stage="1"]');
+    srcEl.value = "assets/slash-new.webm";
+    srcEl.dispatchEvent({ type: "change", bubbles: true });
+    scaleEl.value = "1.6";
+    scaleEl.dispatchEvent({ type: "input", bubbles: true });
+    assert.equal(stage.style.props.get("--xjzl-preview-scale"), "1.6");
+    assert.equal(stage.style.props.get("--xjzl-asset-pct"), "88.00%");
+    assert.ok(Number(stage.style.props.get("--xjzl-ref-zoom")) < 1);
+    assert.ok(app.element.querySelector("[data-preview-media] video"));
+
+    const saveBtn = app.element.querySelector('[data-act="save"]');
+    saveBtn.dispatchEvent({ type: "click", bubbles: true });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(actorUpdates.length, 1);
+    assert.equal(actorUpdates[0][`prototypeToken.flags.${MODULE_ID}.actionSprites`].slots.attack.src, "assets/slash-new.webm");
+    assert.equal(actorUpdates[0][`prototypeToken.flags.${MODULE_ID}.actionSprites`].slots.attack.scale, 1.6);
+    assert.equal(tokenUpdates.length, 0, "处于角色共享模式保存时不得误写单 Token 覆盖");
+    assert.equal(section.querySelector('[data-action-open-slot="attack"]').textContent, "slash-new.webm");
+
+    // 切到“仅此 Token”：摘要立即刷新为 Token 自身原配置
     tokenBtn.dispatchEvent({ type: "click", bubbles: true });
-    return Promise.resolve().then(() => {
-      assert.equal(atkInput.value, "token-atk.webm");
-      form.dispatchEvent({ type: "submit", bubbles: true });
-      assert.equal(actorUpdates.length, 0, "处于仅此 Token 模式提交时不得覆盖角色共享配置");
-      assert.equal(atkInput.disabled, false);
-    });
-  });
+    await Promise.resolve();
+    assert.equal(section.querySelector('[data-action-open-slot="attack"]').textContent, "token-atk.webm");
+  } finally {
+    await app?.close?.();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+});
+
+test("审阅回归：优先使用 app.document 实际文档、未修改不写入空配置、保存锁定、选择器绑定原归属及键盘切槽刷新预览", async () => {
+  const actorUpdates = [];
+  let pendingResolve = null;
+  const pickerCalls = [];
+
+  class FakeEl {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.attributes = new Map();
+      this.dataset = {};
+      this.className = "";
+      this.children = [];
+      this.parentElement = null;
+      this.listeners = new Map();
+      this.value = "";
+      this.textContent = "";
+      this.disabled = false;
+      this.hidden = false;
+      this.isConnected = true;
+      this.style = { props: new Map(), setProperty: (k, v) => this.style.props.set(k, v) };
+      this.classList = {
+        toggle: (cls, force) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          const shouldAdd = force === undefined ? !set.has(cls) : Boolean(force);
+          if (shouldAdd) set.add(cls);
+          else set.delete(cls);
+          this.className = [...set].join(" ");
+        },
+        contains: cls => this.className.split(/\s+/).includes(cls)
+      };
+    }
+    appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
+    replaceChildren(...nodes) {
+      this.children = [];
+      for (const n of nodes) if (n) this.appendChild(n);
+    }
+    contains(node) { return node === this || this.children.some(c => c.contains?.(node)); }
+    addEventListener(type, fn, capture = false) {
+      const key = `${type}:${capture ? "cap" : "bub"}`;
+      if (!this.listeners.has(key)) this.listeners.set(key, []);
+      this.listeners.get(key).push(fn);
+    }
+    dispatchEvent(event) {
+      event.target ??= this;
+      let stopped = false;
+      event.stopPropagation = () => { stopped = true; };
+      event.preventDefault = () => {};
+      const path = [];
+      for (let cur = this; cur; cur = cur.parentElement) path.push(cur);
+      for (const node of [...path].reverse()) {
+        for (const fn of node.listeners.get(`${event.type}:cap`) ?? []) fn(event);
+      }
+      if (!event.bubbles) return;
+      for (const node of path) {
+        for (const fn of node.listeners.get(`${event.type}:bub`) ?? []) fn(event);
+        if (stopped) break;
+      }
+    }
+    closest(selector) {
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (selector === "[data-slot-pick]" && cur.dataset?.slotPick) return cur;
+        if (selector === "[data-slot-clear]" && cur.dataset?.slotClear) return cur;
+        if (selector === "[data-win-mode]" && cur.dataset?.winMode) return cur;
+        if (selector === "[data-act]" && cur.dataset?.act) return cur;
+      }
+      return null;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    querySelectorAll(selector) {
+      const out = [];
+      const match = el => {
+        if (selector === "input, button") return el.tagName === "INPUT" || el.tagName === "BUTTON";
+        if (selector === ".xjzl-as-shell") return el.className.includes("xjzl-as-shell");
+        if (selector === "[data-slot-card]") return Boolean(el.dataset?.slotCard);
+        if (selector === "[data-win-mode]") return Boolean(el.dataset?.winMode);
+        if (selector === "[data-preview-media] img") return el.tagName === "IMG" && Boolean(el.parentElement?.dataset?.previewMedia);
+        const m = selector.match(/^\[(data-[a-z-]+)(?:="([^"]+)")?\]$/);
+        if (m) {
+          const camel = m[1].slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          return m[2] === undefined ? el.dataset?.[camel] !== undefined : el.dataset?.[camel] === m[2];
+        }
+        return false;
+      };
+      const walk = node => {
+        for (const c of node.children) {
+          if (match(c)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    set innerHTML(html) {
+      this.children = [];
+      if (!html.includes("xjzl-as-shell")) return;
+      const shell = new FakeEl("div");
+      shell.className = "xjzl-as-shell";
+      const stage = new FakeEl("div");
+      stage.dataset.previewStage = "1";
+      const media = new FakeEl("div");
+      media.dataset.previewMedia = "1";
+      stage.appendChild(media);
+      shell.appendChild(stage);
+      for (const m of html.matchAll(/data-win-mode="(actor|token)"/g)) {
+        const btn = new FakeEl("button");
+        btn.dataset.winMode = m[1];
+        shell.appendChild(btn);
+      }
+      for (const key of ["attack", "cast", "hit", "ultimate"]) {
+        const card = new FakeEl("div");
+        card.dataset.slotCard = key;
+        const srcMatch = html.match(new RegExp(`value="([^"]*)"[^>]*data-slot-src="${key}"`));
+        const scaleMatch = html.match(new RegExp(`value="([^"]*)"[^>]*data-slot-scale="${key}"`));
+        const srcEl = new FakeEl("input");
+        srcEl.dataset.slotSrc = key;
+        srcEl.value = srcMatch?.[1] ?? "";
+        const pickBtn = new FakeEl("button");
+        pickBtn.dataset.slotPick = key;
+        const scaleEl = new FakeEl("input");
+        scaleEl.dataset.slotScale = key;
+        scaleEl.value = scaleMatch?.[1] ?? "1";
+        const clearBtn = new FakeEl("button");
+        clearBtn.dataset.slotClear = key;
+        card.appendChild(srcEl);
+        card.appendChild(pickBtn);
+        card.appendChild(scaleEl);
+        card.appendChild(clearBtn);
+        shell.appendChild(card);
+      }
+      const clearAllBtn = new FakeEl("button");
+      clearAllBtn.dataset.act = "clear-all";
+      shell.appendChild(clearAllBtn);
+      const saveBtn = new FakeEl("button");
+      saveBtn.dataset.act = "save";
+      shell.appendChild(saveBtn);
+      this.appendChild(shell);
+    }
+  }
+
+  class FakeAppV2 {
+    constructor() {
+      this.element = new FakeEl("div");
+      this.rendered = false;
+    }
+    async render() {
+      const html = await this._renderHTML();
+      this._replaceHTML(html, this.element);
+      if (!this._firstRendered) {
+        this._firstRendered = true;
+        this._onFirstRender?.({}, {});
+      }
+      this.rendered = true;
+      return this;
+    }
+    async close() { this.rendered = false; return this; }
+    bringToFront() {}
+  }
+
+  class FakeFilePicker {
+    constructor(opts) {
+      this.opts = opts;
+      pickerCalls.push(opts);
+    }
+    render() {}
+  }
+
+  const prev = {
+    HTMLElement: globalThis.HTMLElement,
+    document: globalThis.document,
+    foundry: globalThis.foundry,
+    FilePicker: globalThis.FilePicker,
+    game: globalThis.game,
+    ui: globalThis.ui
+  };
+  const infoMsgs = [];
+  const errorMsgs = [];
+  globalThis.HTMLElement = FakeEl;
+  globalThis.document = { createElement: tag => new FakeEl(tag) };
+  globalThis.foundry = { applications: { api: { ApplicationV2: FakeAppV2 } } };
+  globalThis.FilePicker = FakeFilePicker;
+  globalThis.ui = {
+    notifications: {
+      info: msg => infoMsgs.push(msg),
+      error: msg => errorMsgs.push(msg)
+    }
+  };
+
+  const baseActor = {
+    id: "actor-rev-1",
+    isOwner: true,
+    prototypeToken: { flags: {} },
+    update(data) {
+      actorUpdates.push(data);
+      return new Promise(resolve => { pendingResolve = resolve; });
+    }
+  };
+  const realTokenDoc = {
+    id: "real-token-id",
+    uuid: "Scene.1.Token.real-token-id",
+    name: "实机文档",
+    documentName: "Token",
+    actorId: "actor-rev-1",
+    flags: { [MODULE_ID]: { actionSprites: { version: 1, slots: { cast: { src: "cast-stance.png", scale: 1.1 } } } } }
+  };
+  const previewCloneDoc = {
+    id: null,
+    name: "预览副本",
+    documentName: "Token",
+    actorId: "actor-rev-1",
+    flags: {}
+  };
+  globalThis.game = {
+    user: { isGM: true },
+    actors: new Map([["actor-rev-1", baseActor]])
+  };
+
+  let app1 = null;
+  let app2 = null;
+  try {
+    // 1. 优先取 app.document（真实文档），不取 app.token（预览副本）
+    const ctx = resolveActionSpriteTargetContext({ document: realTokenDoc, token: previewCloneDoc });
+    assert.equal(ctx.doc, realTokenDoc);
+
+    // 2. 未编辑任何槽位直接点击保存：不得向原型写入显式空配置（否则破坏回退到单 Token）
+    app1 = openActionSpriteConfigWindow({ context: ctx, initialMode: "actor" });
+    await app1.render();
+    app1.element.querySelector('[data-act="save"]').dispatchEvent({ type: "click", bubbles: true });
+    await Promise.resolve();
+    assert.equal(actorUpdates.length, 0);
+    assert.equal(resolveActionSpritesForDoc(realTokenDoc, { gameActors: globalThis.game.actors }).slots.cast.src, "cast-stance.png");
+
+    // 3. 键盘调整另一槽位（cast）的缩放时，预览区同步切换到 cast 的素材（cast-stance.png）
+    app2 = openActionSpriteConfigWindow({ context: ctx, initialMode: "token", initialSlot: "attack" });
+    await app2.render();
+    const castScale = app2.element.querySelector('[data-slot-scale="cast"]');
+    castScale.value = "1.4";
+    castScale.dispatchEvent({ type: "input", bubbles: true });
+    const previewImg = app2.element.querySelector("[data-preview-media] img");
+    assert.ok(previewImg && previewImg.src === "cast-stance.png", "切到另一槽位调缩放时必须刷新完整预览");
+
+    // 4. 在 actor 模式打开文件选择器后切换到 token 模式再完成选图：路径仍写入打开时的 actor 模式
+    app2.element.querySelector('[data-win-mode="actor"]').dispatchEvent({ type: "click", bubbles: true });
+    app2.element.querySelector('[data-slot-pick="attack"]').dispatchEvent({ type: "click", bubbles: true });
+    assert.equal(pickerCalls.length, 1);
+    app2.element.querySelector('[data-win-mode="token"]').dispatchEvent({ type: "click", bubbles: true });
+    pickerCalls[0].callback("assets/actor-picked.png");
+    assert.equal(app2.drafts.actor.slots.attack.src, "assets/actor-picked.png");
+    assert.equal(app2.drafts.token.slots.attack.src, "");
+
+    // 5. 保存期间锁定编辑：异步保存未完成前新修改不得生效
+    app2.element.querySelector('[data-act="save"]').dispatchEvent({ type: "click", bubbles: true });
+    assert.equal(app2.saving, true);
+    assert.equal(app2.element.querySelector('[data-slot-src="cast"]').disabled, true);
+    app2.element.querySelector('[data-slot-src="cast"]').value = "should-ignore.png";
+    app2.element.querySelector('[data-slot-src="cast"]').dispatchEvent({ type: "input", bubbles: true });
+    assert.equal(app2.drafts.token.slots.cast.src, "cast-stance.png");
+
+    pendingResolve?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(actorUpdates.length, 1);
+    assert.equal(actorUpdates[0][`prototypeToken.flags.${MODULE_ID}.actionSprites`].slots.attack.src, "assets/actor-picked.png");
+
+    // 6. 原型配置窗：保存后留在配置页重新打开动作窗口，应从 Actor 当前 prototypeToken 读出最新值而非旧快照
+    const staleProtoSnapshot = {
+      documentName: "PrototypeToken",
+      name: "快照原型",
+      parent: null,
+      flags: {}
+    };
+    const protoUpdates = [];
+    const liveProtoActor = {
+      id: "actor-proto-live",
+      name: "快照原型",
+      isOwner: true,
+      prototypeToken: {
+        documentName: "PrototypeToken",
+        flags: {}
+      },
+      update(data) {
+        protoUpdates.push(data);
+        const next = data?.[`prototypeToken.flags.${MODULE_ID}.actionSprites`];
+        if (next) liveProtoActor.prototypeToken.flags[MODULE_ID] = { actionSprites: next };
+        return Promise.resolve();
+      }
+    };
+    staleProtoSnapshot.parent = liveProtoActor;
+    const protoCtx = resolveActionSpriteTargetContext({ document: staleProtoSnapshot });
+
+    // 未配置原型上主动点击「全部清空」再保存：应显式写入空配置，保留主动清空覆盖回退的能力
+    const protoAppClear = openActionSpriteConfigWindow({ context: protoCtx, initialMode: "proto" });
+    await protoAppClear.render();
+    protoAppClear.element.querySelector('[data-act="clear-all"]').dispatchEvent({ type: "click", bubbles: true });
+    protoAppClear.element.querySelector('[data-act="save"]').dispatchEvent({ type: "click", bubbles: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(protoUpdates.length, 1);
+    assert.deepEqual(protoUpdates[0][`prototypeToken.flags.${MODULE_ID}.actionSprites`], createEmptyActionSprites());
+
+    // 再次保存一条新攻击动作，然后留在原型配置页重新打开（同一 protoCtx，staleProtoSnapshot 仍为空）
+    const protoAppEdit = openActionSpriteConfigWindow({ context: protoCtx, initialMode: "proto", initialSlot: "attack" });
+    await protoAppEdit.render();
+    protoAppEdit.element.querySelector('[data-slot-src="attack"]').value = "assets/proto-atk-v2.webm";
+    protoAppEdit.element.querySelector('[data-slot-src="attack"]').dispatchEvent({ type: "change", bubbles: true });
+    protoAppEdit.element.querySelector('[data-act="save"]').dispatchEvent({ type: "click", bubbles: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(readActionSpritesForMode(protoCtx, "proto").slots.attack.src, "assets/proto-atk-v2.webm");
+
+    const protoAppReopen = openActionSpriteConfigWindow({ context: protoCtx, initialMode: "proto" });
+    await protoAppReopen.render();
+    assert.equal(protoAppReopen.element.querySelector('[data-slot-src="attack"]').value, "assets/proto-atk-v2.webm");
+
+    // 7. 当 update 返回 undefined 且存储值与提交一致（Foundry 无 diff）：应正常保存完成并关闭
+    infoMsgs.length = 0;
+    errorMsgs.length = 0;
+    liveProtoActor.update = () => Promise.resolve(undefined);
+    protoAppReopen.element.querySelector('[data-slot-src="attack"]').value = "assets/proto-atk-v2.webm";
+    protoAppReopen.element.querySelector('[data-slot-src="attack"]').dispatchEvent({ type: "change", bubbles: true });
+    protoAppReopen.element.querySelector('[data-act="save"]').dispatchEvent({ type: "click", bubbles: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(protoAppReopen.rendered, false);
+    assert.equal(infoMsgs.length, 1);
+    assert.equal(errorMsgs.length, 0);
+
+    // 8. 当 Foundry 钩子取消更新（update 返回 undefined 且实际存储未变）：应保留窗口与草稿并提示失败
+    infoMsgs.length = 0;
+    errorMsgs.length = 0;
+    const blockedApp = openActionSpriteConfigWindow({ context: protoCtx, initialMode: "proto", initialSlot: "attack" });
+    await blockedApp.render();
+    blockedApp.element.querySelector('[data-slot-src="attack"]').value = "assets/blocked-change.webm";
+    blockedApp.element.querySelector('[data-slot-src="attack"]').dispatchEvent({ type: "change", bubbles: true });
+    blockedApp.element.querySelector('[data-act="save"]').dispatchEvent({ type: "click", bubbles: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(blockedApp.rendered, true, "取消更新时窗口不得关闭");
+    assert.equal(blockedApp.saving, false, "取消更新后应解锁编辑");
+    assert.equal(blockedApp.dirtyByMode.proto, true, "取消更新后应保留未保存标记");
+    assert.equal(blockedApp.drafts.proto.slots.attack.src, "assets/blocked-change.webm");
+    assert.equal(infoMsgs.length, 0);
+    assert.equal(errorMsgs.length, 1);
+    await blockedApp.close();
+  } finally {
+    pendingResolve?.();
+    await app1?.close?.();
+    await app2?.close?.();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
 });
 
 test("模组先于 Rutz 收到 renderTokenConfig 时等待本轮钩子挂入标签页，且仅此 Token 初值不误填原型素材", async () => {
@@ -1062,6 +1568,7 @@ test("模组先于 Rutz 收到 renderTokenConfig 时等待本轮钩子挂入标�
       this.parentElement = null;
       this.listeners = new Map();
       this.value = "";
+      this.textContent = "";
       this.checked = false;
       this.disabled = false;
       this.isConnected = true;
@@ -1108,7 +1615,6 @@ test("模组先于 Rutz 收到 renderTokenConfig 时等待本轮钩子挂入标�
         if (selector.includes('[data-xjzl-action-sprites="1"]')) return el.getAttribute("data-xjzl-action-sprites") === "1";
         if (selector.includes("rdio-sprite-tab")) return el.className.includes("rdio-sprite-tab") && el.dataset.tab === "rdioSprite";
         if (selector.includes("spriteOwn")) return el.name === "flags.rutz-diorama.spriteOwn";
-        if (selector.startsWith(`[name^="flags.${MODULE_ID}.actionSprites."]`)) return String(el.name ?? "").startsWith(`flags.${MODULE_ID}.actionSprites.`);
         const m = selector.match(/^\[(data-[a-z-]+)="([^"]+)"\]$/);
         if (m) {
           const camel = m[1].slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -1127,13 +1633,11 @@ test("模组先于 Rutz 收到 renderTokenConfig 时等待本轮钩子挂入标�
     }
     set innerHTML(html) {
       this.children = [];
-      for (const key of ["attack", "cast", "hit", "ultimate"]) {
-        const srcMatch = html.match(new RegExp(`name="flags\\.${MODULE_ID}\\.actionSprites\\.slots\\.${key}\\.src"\\s+value="([^"]*)"`));
-        const srcEl = new FakeEl("input");
-        srcEl.name = `flags.${MODULE_ID}.actionSprites.slots.${key}.src`;
-        srcEl.dataset.actionSrc = key;
-        srcEl.value = srcMatch?.[1] ?? "";
-        this.appendChild(srcEl);
+      for (const m of html.matchAll(/data-action-open-slot="([a-z]+)"[^>]*>[\s\S]*?<span class="xjzl-as-pill__file">([^<]*)<\/span>/g)) {
+        const pill = new FakeEl("button");
+        pill.dataset.actionOpenSlot = m[1];
+        pill.textContent = m[2];
+        this.appendChild(pill);
       }
     }
   }
@@ -1190,29 +1694,8 @@ test("模组先于 Rutz 收到 renderTokenConfig 时等待本轮钩子挂入标�
     // 等待本轮微任务执行挂载
     await Promise.resolve();
     const mounted = rutzPanel.querySelector('[data-xjzl-action-sprites="1"]');
-    assert.ok(mounted, "Rutz 随后挂载标签页后，动作区应直接挂入其内部");
-    assert.equal(mounted.querySelector('[data-action-src="attack"]').value, "", "仅此 Token 初值不得误填原型共享素材");
-
-    // 原型 Token 配置窗：未修改动作槽提交时应禁用动作控件，避免写入空配置盖住已有单 Token 素材
-    const protoForm = new FakeEl("form");
-    const protoRutzPanel = new FakeEl("div");
-    protoRutzPanel.className = "tab rdio-sprite-tab";
-    protoRutzPanel.dataset.tab = "rdioSprite";
-    protoForm.appendChild(protoRutzPanel);
-    const protoDoc = { documentName: "PrototypeToken", flags: {} };
-    cb({ document: protoDoc }, protoForm);
-    const protoMounted = protoRutzPanel.querySelector('[data-xjzl-action-sprites="1"]');
-    assert.ok(protoMounted);
-    const protoAtk = protoMounted.querySelector('[data-action-src="attack"]');
-    protoForm.dispatchEvent({ type: "submit", bubbles: true });
-    assert.equal(protoAtk.disabled, true, "未编辑原型动作槽时提交应临时禁用控件，不写入空配置");
-
-    // 恢复后若用户真的编辑了原型动作槽，提交时不得再被禁用（允许主动保存/清空）
-    protoAtk.disabled = false;
-    protoAtk.value = "";
-    protoAtk.dispatchEvent({ type: "change", bubbles: true });
-    protoForm.dispatchEvent({ type: "submit", bubbles: true });
-    assert.equal(protoAtk.disabled, false, "明确编辑/清空原型动作槽后应正常随表单保存");
+    assert.ok(mounted, "Rutz 随后挂载标签页后，动作入口应直接挂入其内部");
+    assert.equal(mounted.querySelector('[data-action-open-slot="attack"]').textContent, "未设置", "仅此 Token 初值不得误填原型共享素材");
   } finally {
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete globalThis[k];
