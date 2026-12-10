@@ -1,13 +1,39 @@
 import { MODULE_ID } from "../props/props-data.mjs";
 import {
+  ACTION_DURATION_MAX,
+  ACTION_DURATION_MIN,
+  ACTION_RATE_MAX,
+  ACTION_RATE_MIN,
   ACTION_SCALE_MAX,
   ACTION_SCALE_MIN,
+  ACTION_SHEET_FPS_MAX,
+  ACTION_SHEET_FPS_MIN,
+  ACTION_SHEET_GRID_MAX,
+  ACTION_SHEET_GRID_MIN,
   ACTION_SLOTS,
+  ACTION_TIME_MAX,
+  DEFAULT_IMAGE_DURATIONS,
+  DEFAULT_SHEET_FPS,
+  clampActionDuration,
+  clampActionRate,
   clampActionScale,
+  clampActionTime,
+  clampSheetFps,
+  clampSheetGrid,
+  computeClipEndLeadSec,
+  computeVideoClipTiming,
+  createDefaultIdlePlayback,
   createEmptyActionSprites,
+  hasCustomIdlePlayback,
+  isSpriteSheetSlot,
   isVideoActionSrc,
+  normalizeActionSlot,
   normalizeActionSprites,
-  readOwnActionSpritesRaw
+  normalizeIdlePlayback,
+  readOwnActionSpritesRaw,
+  resolveRutzStandingMedia,
+  resolveSpriteSheetMetrics,
+  resolveStaticImageDurationMs
 } from "./diorama-action-sprites.mjs";
 
 const RUTZ_MODULE_ID = "rutz-diorama";
@@ -125,10 +151,74 @@ function isActionSpritesStoredEqual(rawStored, payload) {
   if (!rawStored || typeof rawStored !== "object") return false;
   if (Number(rawStored.version) !== Number(payload.version)) return false;
   const normalized = normalizeActionSprites(rawStored);
-  return ACTION_SLOTS.every(key => (
-    normalized.slots[key].src === payload.slots[key].src
-    && normalized.slots[key].scale === payload.slots[key].scale
-  ));
+  const ia = normalized.idle;
+  const ib = payload.idle;
+  const idleEqual = ia.start === ib.start
+    && ia.end === ib.end
+    && ia.rate === ib.rate
+    && ia.cols === ib.cols
+    && ia.rows === ib.rows
+    && ia.frames === ib.frames
+    && ia.fps === ib.fps;
+  if (!idleEqual) return false;
+  const storedHasSlots = Boolean(rawStored.slots && typeof rawStored.slots === "object");
+  const payloadHasSlots = Boolean(payload.slots && typeof payload.slots === "object");
+  if (storedHasSlots !== payloadHasSlots) return false;
+  if (!payloadHasSlots) return true;
+  return ACTION_SLOTS.every(key => {
+    const a = normalized.slots[key];
+    const b = payload.slots[key];
+    return a.src === b.src
+      && a.scale === b.scale
+      && a.start === b.start
+      && a.end === b.end
+      && a.rate === b.rate
+      && a.duration === b.duration
+      && a.cols === b.cols
+      && a.rows === b.rows
+      && a.frames === b.frames
+      && a.fps === b.fps;
+  });
+}
+
+function formatTrimAndRateSummary(cfg) {
+  const parts = [];
+  if (cfg.start > 0 || cfg.end > 0) {
+    parts.push(cfg.end > cfg.start ? `${cfg.start}–${cfg.end}s` : `${cfg.start}s+`);
+  }
+  if (cfg.rate !== 1) parts.push(`${cfg.rate}x`);
+  return parts.join(" · ");
+}
+
+function formatSheetSummary(cfg) {
+  const metrics = resolveSpriteSheetMetrics(cfg);
+  const frameTag = cfg.frames > 0 && cfg.frames < metrics.totalCells ? `(${metrics.frameCount}f)` : "";
+  return `${metrics.cols}×${metrics.rows}${frameTag} · ${metrics.fps}fps`;
+}
+
+/** 格式化槽位播放参数摘要（全部为默认值时返回空串）。 */
+export function formatActionSlotSummary(slotConfig) {
+  const slot = normalizeActionSlot(slotConfig);
+  if (!slot.src) return "";
+  if (isVideoActionSrc(slot.src)) return formatTrimAndRateSummary(slot);
+  if (isSpriteSheetSlot(slot)) return formatSheetSummary(slot);
+  if (slot.duration > 0) return `${slot.duration}ms`;
+  return "";
+}
+
+/** 格式化原始待机立牌的播放参数摘要（无自定义参数时返回空串）。 */
+export function formatIdlePlaybackSummary(idleConfig, src = "") {
+  const idle = normalizeIdlePlayback(idleConfig);
+  if (!hasCustomIdlePlayback(idle, src)) return "";
+  const cleanSrc = typeof src === "string" ? src.trim() : "";
+  if (cleanSrc) {
+    return isVideoActionSrc(cleanSrc) ? formatTrimAndRateSummary(idle) : formatSheetSummary(idle);
+  }
+  const parts = [];
+  const trim = formatTrimAndRateSummary(idle);
+  if (trim) parts.push(trim);
+  if (idle.cols * idle.rows > 1) parts.push(formatSheetSummary(idle));
+  return parts.join(" · ");
 }
 
 /** 读取指定模式（`actor` | `token` | `proto`）在文档上已保存的动作配置。 */
@@ -138,9 +228,22 @@ export function readActionSpritesForMode(context, mode) {
 }
 
 /** 持久化保存指定模式的动作配置到 Actor 原型或单 Token 文档。 */
-export async function saveActionSpritesForMode(context, mode, sprites) {
+export async function saveActionSpritesForMode(context, mode, sprites, { includeSlots } = {}) {
   if (!context) return false;
-  const payload = normalizeActionSprites(sprites);
+  const existingRaw = readStoredRawForMode(context, mode);
+  const normalized = normalizeActionSprites(sprites);
+  const hasExistingSlots = Boolean(
+    existingRaw && typeof existingRaw === "object" && existingRaw.slots && typeof existingRaw.slots === "object"
+  );
+  const hasConfiguredSlots = ACTION_SLOTS.some(key => Boolean(normalized.slots[key]?.src));
+  // 仅配置待机且此前从未保存过动作槽时省略空 slots，避免覆盖场景 Token 既有动作槽
+  const shouldWriteSlots = hasExistingSlots
+    || hasConfiguredSlots
+    || includeSlots === true
+    || (includeSlots === undefined && !hasCustomIdlePlayback(normalized.idle));
+  const payload = shouldWriteSlots
+    ? normalized
+    : { version: normalized.version, idle: normalized.idle };
   let updated = undefined;
   let invoked = false;
 
@@ -169,19 +272,30 @@ function isActorOwnershipSelected(panel) {
   return false;
 }
 
-function resolveIdlePreviewSrc(context, rutzPanel = null) {
-  const panelImg = rutzPanel?.querySelector?.('[data-sprite="img"]')?.value?.trim?.();
-  if (panelImg) return panelImg;
-  const rutzImg = context?.doc?.flags?.[RUTZ_MODULE_ID]?.sprite?.img;
-  if (rutzImg) return String(rutzImg).trim();
-  const protoRutzImg = context?.placed
-    ? context?.baseActor?.prototypeToken?.flags?.[RUTZ_MODULE_ID]?.sprite?.img
-    : "";
-  if (protoRutzImg) return String(protoRutzImg).trim();
+function resolveIdleSrcForMode(context, mode, rutzPanel = null) {
+  if (rutzPanel) {
+    const panelMode = !context?.placed
+      ? "proto"
+      : (context?.baseActor && isActorOwnershipSelected(rutzPanel) ? "actor" : "token");
+    if (panelMode === mode) {
+      const panelImg = rutzPanel.querySelector?.('[data-sprite="img"]')?.value?.trim?.();
+      if (panelImg) return panelImg;
+    }
+  }
+  if (mode === "actor" && context?.baseActor?.prototypeToken) {
+    const protoSrc = resolveRutzStandingMedia(context.baseActor.prototypeToken).standingSrc;
+    if (protoSrc) return protoSrc;
+  }
+  const docSrc = resolveRutzStandingMedia(context?.doc).standingSrc;
+  if (docSrc) return docSrc;
   const actorImg = context?.baseActor?.img;
   if (actorImg && !String(actorImg).includes("mystery-man")) return String(actorImg).trim();
   const texImg = context?.doc?.texture?.src;
   return texImg ? String(texImg).trim() : "";
+}
+
+function resolveIdlePreviewSrc(context, rutzPanel = null) {
+  return resolveIdleSrcForMode(context, context?.placed ? "token" : "proto", rutzPanel);
 }
 
 function countConfiguredSlots(sprites) {
@@ -199,7 +313,7 @@ function scopeBadgeText(context, mode) {
     : loc("XJZL.DioramaProps.ActionSprites.ScopeToken", "仅此指示物");
 }
 
-function buildEntrySectionHtml(context, mode, sprites) {
+function buildEntrySectionHtml(context, mode, sprites, idleSrc = "") {
   const title = loc("XJZL.DioramaProps.ActionSprites.Title", "侠界战斗动作（2.5D）");
   const openLabel = loc("XJZL.DioramaProps.ActionSprites.OpenConfig", "配置与预览");
   const emptySlotText = loc("XJZL.DioramaProps.ActionSprites.EmptySlot", "未设置");
@@ -208,16 +322,22 @@ function buildEntrySectionHtml(context, mode, sprites) {
     ? loc("XJZL.DioramaProps.ActionSprites.ConfiguredCount", "已配置 {count}/4", { count })
     : loc("XJZL.DioramaProps.ActionSprites.EmptyCount", "未配置");
   const scopeText = scopeBadgeText(context, mode);
+  const idleSummary = formatIdlePlaybackSummary(sprites?.idle, idleSrc);
+  const idleBadgeHtml = idleSummary
+    ? `<button type="button" class="xjzl-as-badge xjzl-as-badge--idle" data-action-open-slot="idle" title="${esc(loc("XJZL.DioramaProps.ActionSprites.IdleSlotTitle", "待机立牌（原始）"))}">${esc(loc("XJZL.DioramaProps.ActionSprites.IdleShort", "待机"))} · ${esc(idleSummary)}</button>`
+    : "";
 
   const pillsHtml = ACTION_SLOT_META.map(({ key, shortKey, fallbackShort, icon }) => {
-    const slot = sprites?.slots?.[key] ?? { src: "", scale: 1 };
+    const slot = sprites?.slots?.[key] ?? normalizeActionSlot({});
     const configured = Boolean(slot.src);
     const isVideo = configured && isVideoActionSrc(slot.src);
+    const isSheet = configured && !isVideo && isSpriteSheetSlot(slot);
     const pct = Math.round(clampActionScale(slot.scale) * 100);
     const basename = configured ? formatMediaBasename(slot.src) : emptySlotText;
     const scaleBadge = configured && pct !== 100 ? `<span class="xjzl-as-pill__scale">${pct}%</span>` : "";
+    const kindIconName = isVideo ? "fa-film" : (isSheet ? "fa-grip" : "fa-image");
     const kindIcon = configured
-      ? `<i class="fa-solid ${isVideo ? "fa-film" : "fa-image"} xjzl-as-pill__kind"></i>`
+      ? `<i class="fa-solid ${kindIconName} xjzl-as-pill__kind"></i>`
       : "";
 
     return `
@@ -243,6 +363,7 @@ function buildEntrySectionHtml(context, mode, sprites) {
           <h4><i class="fa-solid fa-swords"></i> ${esc(title)}</h4>
           <span class="xjzl-as-badge xjzl-as-badge--scope" data-action-scope-badge="1">${esc(scopeText)}</span>
           <span class="xjzl-as-badge xjzl-as-badge--count ${count > 0 ? "is-configured" : ""}" data-action-count-badge="1">${esc(countText)}</span>
+          ${idleBadgeHtml}
         </div>
         <button type="button" class="xjzl-as-open-btn" data-action-open="1">
           <i class="fa-solid fa-sliders"></i> ${esc(openLabel)}
@@ -275,7 +396,7 @@ function getActionSpriteAppClass() {
       }
     };
 
-    constructor({ context, initialMode, initialSlot = null, idlePreviewSrc = "", onSaved = null } = {}) {
+    constructor({ context, initialMode, initialSlot = null, idlePreviewSrc = "", rutzPanel = null, onSaved = null } = {}) {
       const targetSuffix = context?.targetName ? ` · ${context.targetName}` : "";
       super({
         id: `xjzl-action-sprites-${String(context?.targetKey || "default").replace(/[^a-zA-Z0-9_-]/g, "_")}`,
@@ -287,6 +408,7 @@ function getActionSpriteAppClass() {
       });
       this.context = context;
       this.onSaved = onSaved;
+      this.rutzPanel = rutzPanel;
       this.idlePreviewSrc = idlePreviewSrc;
       this.mode = initialMode ?? (context?.placed ? "token" : "proto");
       this.drafts = context?.placed
@@ -298,17 +420,55 @@ function getActionSpriteAppClass() {
           proto: readActionSpritesForMode(context, "proto")
         };
       this.dirtyByMode = { actor: false, token: false, proto: false };
+      this.slotsDirtyByMode = { actor: false, token: false, proto: false };
       this.activeSlot = this._pickInitialSlot(initialSlot);
       this.loopPreview = true;
+      this.previewPaused = false;
       this.showGhost = Boolean(idlePreviewSrc && !isVideoActionSrc(idlePreviewSrc));
       this.saving = false;
+      this._previewRaf = 0;
+      this._previewToken = 0;
+      this._previewPlayCtrl = null;
+      this._lastRenderedParamsMode = null;
     }
 
     _pickInitialSlot(preferred) {
-      if (preferred && ACTION_SLOTS.includes(preferred)) return preferred;
+      if (preferred === "idle" || (preferred && ACTION_SLOTS.includes(preferred))) return preferred;
       const cur = this.currentDraft();
       const firstConfigured = ACTION_SLOTS.find(k => Boolean(cur.slots[k]?.src));
-      return firstConfigured ?? "attack";
+      if (firstConfigured) return firstConfigured;
+      const idleSrc = this._resolveCurrentIdleSrc();
+      if (idleSrc && (isVideoActionSrc(idleSrc) || hasCustomIdlePlayback(cur.idle, idleSrc))) {
+        return "idle";
+      }
+      return "attack";
+    }
+
+    _isIdleSlot() {
+      return this.activeSlot === "idle";
+    }
+
+    _resolveCurrentIdleSrc() {
+      return resolveIdleSrcForMode(this.context, this.mode, this.rutzPanel) || this.idlePreviewSrc || "";
+    }
+
+    _getActiveNormalizedConfig() {
+      const draft = this.currentDraft();
+      if (this._isIdleSlot()) {
+        const idle = normalizeIdlePlayback(draft.idle);
+        return { ...idle, scale: 1, duration: 0, src: this._resolveCurrentIdleSrc() };
+      }
+      return normalizeActionSlot(draft.slots[this.activeSlot]);
+    }
+
+    _getActiveTargetConfig() {
+      const draft = this.currentDraft();
+      return this._isIdleSlot() ? draft.idle : draft.slots[this.activeSlot];
+    }
+
+    _markDirty(mode = this.mode, { slots = false } = {}) {
+      this.dirtyByMode[mode] = true;
+      if (slots) this.slotsDirtyByMode[mode] = true;
     }
 
     currentDraft() {
@@ -319,8 +479,9 @@ function getActionSpriteAppClass() {
       return Object.values(this.dirtyByMode).some(Boolean);
     }
 
-    updateSession({ context, mode, initialSlot, idlePreviewSrc, onSaved } = {}) {
+    updateSession({ context, mode, initialSlot, idlePreviewSrc, rutzPanel, onSaved } = {}) {
       if (context) this.context = context;
+      if (rutzPanel !== undefined) this.rutzPanel = rutzPanel;
       if (typeof onSaved === "function") this.onSaved = onSaved;
       if (typeof idlePreviewSrc === "string") {
         this.idlePreviewSrc = idlePreviewSrc;
@@ -329,7 +490,7 @@ function getActionSpriteAppClass() {
       if (mode && this.drafts[mode] && !this.isAnyDirty()) {
         this.mode = mode;
       }
-      if (initialSlot && ACTION_SLOTS.includes(initialSlot)) {
+      if (initialSlot === "idle" || (initialSlot && ACTION_SLOTS.includes(initialSlot))) {
         this.activeSlot = initialSlot;
       }
       this.render();
@@ -358,22 +519,59 @@ function getActionSpriteAppClass() {
       const draft = this.currentDraft();
       const browseLabel = loc("XJZL.DioramaProps.ActionSprites.Browse", "选择文件");
       const clearLabel = loc("XJZL.DioramaProps.ActionSprites.Clear", "清空");
+      const resetLabel = loc("XJZL.DioramaProps.ActionSprites.Reset", "重置");
       const scaleLabel = loc("XJZL.DioramaProps.ActionSprites.Scale", "画面缩放");
       const resetScaleLabel = loc("XJZL.DioramaProps.ActionSprites.ResetScale", "重置为 100%");
-      const placeholder = loc("XJZL.DioramaProps.ActionSprites.Placeholder", "可选：WebM 视频或静态立绘路径");
+      const placeholder = loc("XJZL.DioramaProps.ActionSprites.Placeholder", "可选：WebM 视频、雪碧图或静态立绘路径");
       const emptyTag = loc("XJZL.DioramaProps.ActionSprites.EmptySlot", "未设置");
       const videoTag = loc("XJZL.DioramaProps.ActionSprites.VideoTag", "视频");
+      const sheetTag = loc("XJZL.DioramaProps.ActionSprites.SheetTag", "雪碧图");
       const imageTag = loc("XJZL.DioramaProps.ActionSprites.ImageTag", "图片");
 
-      return ACTION_SLOT_META.map(({ key, labelKey, fallbackLabel, icon }) => {
-        const slot = draft.slots[key] ?? { src: "", scale: 1 };
+      const idleSrc = this._resolveCurrentIdleSrc();
+      const idleCfg = normalizeIdlePlayback(draft.idle);
+      const idleIsVideo = Boolean(idleSrc) && isVideoActionSrc(idleSrc);
+      const idleIsSheet = Boolean(idleSrc) && !idleIsVideo && idleCfg.cols * idleCfg.rows > 1;
+      const idleTagClass = !idleSrc ? "is-empty" : (idleIsVideo ? "is-video" : (idleIsSheet ? "is-sheet" : "is-image"));
+      const idleTagText = !idleSrc ? emptyTag : (idleIsVideo ? videoTag : (idleIsSheet ? sheetTag : imageTag));
+      const idleSummary = formatIdlePlaybackSummary(idleCfg, idleSrc);
+      const idleHasCustom = hasCustomIdlePlayback(idleCfg, idleSrc);
+      const idleTitle = loc("XJZL.DioramaProps.ActionSprites.IdleSlotTitle", "待机立牌（原始）");
+      const idlePathHint = loc("XJZL.DioramaProps.ActionSprites.IdlePathHint", "路径在「战棋」页设置");
+      const idleFileText = idleSrc ? formatMediaBasename(idleSrc) : emptyTag;
+
+      const idleCardHtml = `
+        <div class="xjzl-as-card xjzl-as-card--idle ${this.activeSlot === "idle" ? "is-active" : ""} ${idleHasCustom ? "is-configured" : ""}" data-slot-card="idle">
+          <div class="xjzl-as-card__head">
+            <div class="xjzl-as-card__title">
+              <i class="fa-solid fa-person"></i>
+              <span>${esc(idleTitle)}</span>
+              <span class="xjzl-as-tag ${idleTagClass}" data-slot-tag="idle">${esc(idleTagText)}</span>
+              <span class="xjzl-as-card__summary" data-slot-summary="idle" ${idleSummary ? "" : "hidden"}>${esc(idleSummary)}</span>
+            </div>
+            <button type="button" class="xjzl-as-clear-btn" data-slot-clear="idle" title="${esc(resetLabel)}">
+              <i class="fa-solid fa-rotate-left"></i> ${esc(resetLabel)}
+            </button>
+          </div>
+          <div class="xjzl-as-card__idle-ref">
+            <i class="fa-solid fa-link"></i>
+            <span class="xjzl-as-card__idle-file" data-idle-src-name="1" title="${esc(idleSrc)}">${esc(idleFileText)}</span>
+            <span class="xjzl-as-card__idle-hint">${esc(idlePathHint)}</span>
+          </div>
+        </div>
+      `;
+
+      const actionCardsHtml = ACTION_SLOT_META.map(({ key, labelKey, fallbackLabel, icon }) => {
+        const slot = normalizeActionSlot(draft.slots[key]);
         const scale = clampActionScale(slot.scale);
         const pct = Math.round(scale * 100);
         const activeClass = this.activeSlot === key ? "is-active" : "";
         const configured = Boolean(slot.src);
         const isVideo = configured && isVideoActionSrc(slot.src);
-        const tagClass = !configured ? "is-empty" : (isVideo ? "is-video" : "is-image");
-        const tagText = !configured ? emptyTag : (isVideo ? videoTag : imageTag);
+        const isSheet = configured && !isVideo && isSpriteSheetSlot(slot);
+        const tagClass = !configured ? "is-empty" : (isVideo ? "is-video" : (isSheet ? "is-sheet" : "is-image"));
+        const tagText = !configured ? emptyTag : (isVideo ? videoTag : (isSheet ? sheetTag : imageTag));
+        const summary = formatActionSlotSummary(slot);
 
         return `
           <div class="xjzl-as-card ${activeClass} ${configured ? "is-configured" : ""}" data-slot-card="${key}">
@@ -382,6 +580,7 @@ function getActionSpriteAppClass() {
                 <i class="${icon}"></i>
                 <span>${esc(loc(labelKey, fallbackLabel))}</span>
                 <span class="xjzl-as-tag ${tagClass}" data-slot-tag="${key}">${esc(tagText)}</span>
+                <span class="xjzl-as-card__summary" data-slot-summary="${key}" ${summary ? "" : "hidden"}>${esc(summary)}</span>
               </div>
               <button type="button" class="xjzl-as-clear-btn" data-slot-clear="${key}" title="${esc(clearLabel)}">
                 <i class="fa-solid fa-xmark"></i> ${esc(clearLabel)}
@@ -417,14 +616,17 @@ function getActionSpriteAppClass() {
           </div>
         `;
       }).join("");
+
+      return `${idleCardHtml}${actionCardsHtml}`;
     }
 
     async _renderHTML() {
-      const hint = loc("XJZL.DioramaProps.ActionSprites.Hint", "各槽位均可留空。战斗中视频从头播放一次，PNG、GIF 和 WebP 按静态图片显示。");
+      const hint = loc("XJZL.DioramaProps.ActionSprites.Hint", "各槽位均可留空。支持 WebM 视频（可裁剪区间与倍速）、雪碧图序列帧，以及静态立绘（受击推荐静态图配合击退闪白）。");
       const scopeHint = this.context?.placed && this.context?.baseActor
         ? `<p class="xjzl-as-scope-note">${esc(loc("XJZL.DioramaProps.ActionSprites.ScopeHint", "这里选择保存位置。当前指示物的生效归属由「战棋」标签页的「应用于」设置决定。"))}</p>`
         : "";
       const previewTitle = loc("XJZL.DioramaProps.ActionSprites.PreviewTitle", "实时预览");
+      const pauseLabel = loc("XJZL.DioramaProps.ActionSprites.Pause", "暂停");
       const replayLabel = loc("XJZL.DioramaProps.ActionSprites.Replay", "重播一次");
       const loopLabel = loc("XJZL.DioramaProps.ActionSprites.Loop", "循环播放");
       const compareLabel = loc("XJZL.DioramaProps.ActionSprites.CompareIdle", "对照待机立牌");
@@ -464,7 +666,11 @@ function getActionSpriteAppClass() {
                   : ""}
                 <div class="xjzl-as-stage__media" data-preview-media="1"></div>
               </div>
+              <div class="xjzl-as-params" data-preview-params="1" hidden></div>
               <div class="xjzl-as-preview-bar">
+                <button type="button" class="xjzl-as-ctrl-btn" data-preview-toggle-play="1" hidden>
+                  <i class="fa-solid fa-pause"></i> ${esc(pauseLabel)}
+                </button>
                 <button type="button" class="xjzl-as-ctrl-btn" data-preview-replay="1" hidden>
                   <i class="fa-solid fa-rotate-right"></i> ${esc(replayLabel)}
                 </button>
@@ -476,6 +682,7 @@ function getActionSpriteAppClass() {
                       <i class="fa-solid fa-person"></i> ${esc(compareLabel)}
                     </button>`
                   : ""}
+                <span class="xjzl-as-preview-time" data-preview-time="1" hidden></span>
                 <span class="xjzl-as-preview-scale-pill" data-preview-scale-pill="1"></span>
               </div>
             </section>
@@ -540,7 +747,7 @@ function getActionSpriteAppClass() {
             const targetDraft = this.drafts[targetMode];
             if (!targetDraft?.slots?.[key]) return;
             targetDraft.slots[key].src = String(path ?? "").trim();
-            this.dirtyByMode[targetMode] = true;
+            this._markDirty(targetMode, { slots: true });
             if (this.mode === targetMode) {
               const input = this.element?.querySelector?.(`[data-slot-src="${key}"]`);
               if (input) input.value = targetDraft.slots[key].src;
@@ -557,7 +764,14 @@ function getActionSpriteAppClass() {
           ev.preventDefault();
           const key = clearBtn.dataset.slotClear;
           this.activeSlot = key;
-          this._updateSlotField(key, { src: "", scale: 1 });
+          if (key === "idle") {
+            this.currentDraft().idle = createDefaultIdlePlayback();
+            this._markDirty(this.mode, { slots: false });
+            this._syncSlotMetaDom("idle");
+            this._syncDirtyHint();
+          } else {
+            this._updateSlotField(key, normalizeActionSlot({}));
+          }
           this._syncActiveCardClass();
           this._refreshPreviewStage();
           return;
@@ -578,9 +792,22 @@ function getActionSpriteAppClass() {
           return;
         }
 
+        const paramActBtn = ev.target.closest?.("[data-param-act]");
+        if (paramActBtn) {
+          ev.preventDefault();
+          this._handleParamAction(paramActBtn.dataset.paramAct);
+          return;
+        }
+
+        if (ev.target.closest?.("[data-preview-toggle-play]")) {
+          ev.preventDefault();
+          this._togglePreviewPlay();
+          return;
+        }
+
         if (ev.target.closest?.("[data-preview-replay]")) {
           ev.preventDefault();
-          this._replayActiveVideo();
+          this._replayActivePreview();
           return;
         }
 
@@ -589,11 +816,7 @@ function getActionSpriteAppClass() {
           this.loopPreview = !this.loopPreview;
           const btn = root.querySelector("[data-preview-loop]");
           btn?.classList?.toggle("is-on", this.loopPreview);
-          const video = root.querySelector("[data-preview-media] video");
-          if (video) {
-            video.loop = this.loopPreview;
-            if (this.loopPreview && video.paused) video.play?.().catch?.(() => {});
-          }
+          this._previewPlayCtrl?.setLoop?.(this.loopPreview);
           return;
         }
 
@@ -621,7 +844,7 @@ function getActionSpriteAppClass() {
         if (act === "clear-all") {
           ev.preventDefault();
           this.drafts[this.mode] = createEmptyActionSprites();
-          this.dirtyByMode[this.mode] = true;
+          this._markDirty(this.mode, { slots: true });
           this._syncSlotsDom();
           this._syncDirtyHint();
           this._refreshPreviewStage();
@@ -646,7 +869,7 @@ function getActionSpriteAppClass() {
           this.activeSlot = scaleKey;
           const scale = clampActionScale(ev.target.value);
           this.currentDraft().slots[scaleKey].scale = scale;
-          this.dirtyByMode[this.mode] = true;
+          this._markDirty(this.mode, { slots: true });
           const outEl = root.querySelector(`[data-slot-scale-out="${scaleKey}"]`);
           if (outEl) outEl.textContent = `${Math.round(scale * 100)}%`;
           this._syncActiveCardClass();
@@ -660,11 +883,17 @@ function getActionSpriteAppClass() {
         if (srcKey) {
           this.activeSlot = srcKey;
           this.currentDraft().slots[srcKey].src = String(ev.target.value ?? "").trim();
-          this.dirtyByMode[this.mode] = true;
+          this._markDirty(this.mode, { slots: true });
           this._syncSlotMetaDom(srcKey);
           this._syncActiveCardClass();
           this._syncDirtyHint();
           this._refreshPreviewStage();
+          return;
+        }
+
+        const paramKey = ev.target?.dataset?.param;
+        if (paramKey) {
+          this._handleParamFieldChange(paramKey, ev.target.value, { commit: false });
         }
       });
 
@@ -674,11 +903,17 @@ function getActionSpriteAppClass() {
         if (srcKey) {
           this.activeSlot = srcKey;
           this.currentDraft().slots[srcKey].src = String(ev.target.value ?? "").trim();
-          this.dirtyByMode[this.mode] = true;
+          this._markDirty(this.mode, { slots: true });
           this._syncSlotMetaDom(srcKey);
           this._syncActiveCardClass();
           this._syncDirtyHint();
           this._refreshPreviewStage();
+          return;
+        }
+
+        const paramKey = ev.target?.dataset?.param;
+        if (paramKey) {
+          this._handleParamFieldChange(paramKey, ev.target.value, { commit: true });
         }
       });
     }
@@ -687,15 +922,15 @@ function getActionSpriteAppClass() {
       const root = this.element;
       const slot = this.currentDraft().slots[key];
       if (!slot) return;
-      if (typeof patch.src === "string") slot.src = patch.src.trim();
-      if (patch.scale !== undefined) slot.scale = clampActionScale(patch.scale);
-      if (markDirty) this.dirtyByMode[this.mode] = true;
+      const merged = normalizeActionSlot({ ...slot, ...patch });
+      Object.assign(slot, merged);
+      if (markDirty) this._markDirty(this.mode, { slots: true });
 
       if (root) {
         const srcEl = root.querySelector(`[data-slot-src="${key}"]`);
         const scaleEl = root.querySelector(`[data-slot-scale="${key}"]`);
         const outEl = root.querySelector(`[data-slot-scale-out="${key}"]`);
-        if (srcEl && typeof patch.src === "string") srcEl.value = slot.src;
+        if (srcEl && patch.src !== undefined) srcEl.value = slot.src;
         if (scaleEl && patch.scale !== undefined) scaleEl.value = String(slot.scale);
         if (outEl && patch.scale !== undefined) outEl.textContent = `${Math.round(slot.scale * 100)}%`;
       }
@@ -706,19 +941,58 @@ function getActionSpriteAppClass() {
     _syncSlotMetaDom(key) {
       const root = this.element;
       if (!root) return;
-      const slot = this.currentDraft().slots[key];
       const card = root.querySelector(`[data-slot-card="${key}"]`);
       const tag = root.querySelector(`[data-slot-tag="${key}"]`);
+      const summaryEl = root.querySelector(`[data-slot-summary="${key}"]`);
+
+      if (key === "idle") {
+        const idleSrc = this._resolveCurrentIdleSrc();
+        const idleCfg = normalizeIdlePlayback(this.currentDraft().idle);
+        const isVideo = Boolean(idleSrc) && isVideoActionSrc(idleSrc);
+        const isSheet = Boolean(idleSrc) && !isVideo && idleCfg.cols * idleCfg.rows > 1;
+        card?.classList?.toggle("is-configured", hasCustomIdlePlayback(idleCfg, idleSrc));
+        if (tag) {
+          tag.className = `xjzl-as-tag ${!idleSrc ? "is-empty" : (isVideo ? "is-video" : (isSheet ? "is-sheet" : "is-image"))}`;
+          tag.textContent = !idleSrc
+            ? loc("XJZL.DioramaProps.ActionSprites.EmptySlot", "未设置")
+            : (isVideo
+              ? loc("XJZL.DioramaProps.ActionSprites.VideoTag", "视频")
+              : (isSheet
+                ? loc("XJZL.DioramaProps.ActionSprites.SheetTag", "雪碧图")
+                : loc("XJZL.DioramaProps.ActionSprites.ImageTag", "图片")));
+        }
+        const fileEl = root.querySelector("[data-idle-src-name]");
+        if (fileEl) {
+          fileEl.textContent = idleSrc ? formatMediaBasename(idleSrc) : loc("XJZL.DioramaProps.ActionSprites.EmptySlot", "未设置");
+          fileEl.title = idleSrc;
+        }
+        if (summaryEl) {
+          const summary = formatIdlePlaybackSummary(idleCfg, idleSrc);
+          summaryEl.textContent = summary;
+          summaryEl.hidden = !summary;
+        }
+        return;
+      }
+
+      const slot = normalizeActionSlot(this.currentDraft().slots[key]);
       const configured = Boolean(slot?.src);
       const isVideo = configured && isVideoActionSrc(slot.src);
+      const isSheet = configured && !isVideo && isSpriteSheetSlot(slot);
       card?.classList?.toggle("is-configured", configured);
       if (tag) {
-        tag.className = `xjzl-as-tag ${!configured ? "is-empty" : (isVideo ? "is-video" : "is-image")}`;
+        tag.className = `xjzl-as-tag ${!configured ? "is-empty" : (isVideo ? "is-video" : (isSheet ? "is-sheet" : "is-image"))}`;
         tag.textContent = !configured
           ? loc("XJZL.DioramaProps.ActionSprites.EmptySlot", "未设置")
           : (isVideo
             ? loc("XJZL.DioramaProps.ActionSprites.VideoTag", "视频")
-            : loc("XJZL.DioramaProps.ActionSprites.ImageTag", "图片"));
+            : (isSheet
+              ? loc("XJZL.DioramaProps.ActionSprites.SheetTag", "雪碧图")
+              : loc("XJZL.DioramaProps.ActionSprites.ImageTag", "图片")));
+      }
+      if (summaryEl) {
+        const summary = formatActionSlotSummary(slot);
+        summaryEl.textContent = summary;
+        summaryEl.hidden = !summary;
       }
     }
 
@@ -726,6 +1000,7 @@ function getActionSpriteAppClass() {
       const root = this.element;
       if (!root) return;
       const draft = this.currentDraft();
+      this._syncSlotMetaDom("idle");
       for (const key of ACTION_SLOTS) {
         const slot = draft.slots[key];
         const srcEl = root.querySelector(`[data-slot-src="${key}"]`);
@@ -763,8 +1038,9 @@ function getActionSpriteAppClass() {
     _syncPreviewScale() {
       const root = this.element;
       if (!root) return;
-      const slot = this.currentDraft().slots[this.activeSlot];
-      const scale = clampActionScale(slot?.scale);
+      const isIdle = this._isIdleSlot();
+      const slot = isIdle ? null : this.currentDraft().slots[this.activeSlot];
+      const scale = isIdle ? 1 : clampActionScale(slot?.scale);
       const basePct = 0.62;
       const maxPct = 0.88;
       const desiredPct = basePct * scale;
@@ -776,49 +1052,416 @@ function getActionSpriteAppClass() {
       stage?.style?.setProperty?.("--xjzl-asset-pct", `${(assetPct * 100).toFixed(2)}%`);
       stage?.style?.setProperty?.("--xjzl-ref-zoom", refZoom.toFixed(4));
       if (pill) {
-        pill.textContent = `${loc("XJZL.DioramaProps.ActionSprites.Scale", "画面缩放")}：${Math.round(scale * 100)}%`;
+        pill.hidden = isIdle;
+        pill.textContent = isIdle ? "" : `${loc("XJZL.DioramaProps.ActionSprites.Scale", "画面缩放")}：${Math.round(scale * 100)}%`;
+      }
+      const ghostBtn = root.querySelector("[data-preview-ghost]");
+      const ghostImg = root.querySelector("[data-preview-ghost-img]");
+      if (ghostBtn) ghostBtn.hidden = isIdle;
+      if (ghostImg) ghostImg.hidden = isIdle || !this.showGhost;
+    }
+
+    _stopPreviewLoop() {
+      this._previewToken++;
+      if (this._previewRaf) {
+        globalThis.cancelAnimationFrame?.(this._previewRaf);
+        this._previewRaf = 0;
+      }
+      this._previewPlayCtrl = null;
+    }
+
+    _syncPlayToggleBtn(paused) {
+      const btn = this.element?.querySelector?.("[data-preview-toggle-play]");
+      if (!btn) return;
+      this.previewPaused = Boolean(paused);
+      const label = this.previewPaused
+        ? loc("XJZL.DioramaProps.ActionSprites.Play", "继续")
+        : loc("XJZL.DioramaProps.ActionSprites.Pause", "暂停");
+      const icon = this.previewPaused ? "fa-play" : "fa-pause";
+      btn.innerHTML = `<i class="fa-solid ${icon}"></i> ${esc(label)}`;
+      btn.classList?.toggle?.("is-on", !this.previewPaused);
+    }
+
+    _togglePreviewPlay() {
+      this._previewPlayCtrl?.togglePlay?.();
+    }
+
+    _replayActivePreview() {
+      this._previewPlayCtrl?.replay?.();
+    }
+
+    _buildVideoParamsHtml(slot) {
+      const startLabel = loc("XJZL.DioramaProps.ActionSprites.TrimStart", "起点(s)");
+      const endLabel = loc("XJZL.DioramaProps.ActionSprites.TrimEnd", "终点(s)");
+      const endPh = loc("XJZL.DioramaProps.ActionSprites.TrimEndAuto", "末尾");
+      const markTitle = loc("XJZL.DioramaProps.ActionSprites.MarkCurrent", "取当前帧");
+      const resetTrimTitle = loc("XJZL.DioramaProps.ActionSprites.ResetTrim", "重置区间");
+      const rateLabel = loc("XJZL.DioramaProps.ActionSprites.Rate", "倍速");
+      const resetRateTitle = loc("XJZL.DioramaProps.ActionSprites.ResetRate", "重置为 1x");
+      const rate = clampActionRate(slot.rate);
+      const endVal = slot.end > slot.start ? String(slot.end) : "";
+
+      return `
+        <div class="xjzl-as-params__row">
+          <label class="xjzl-as-param-field">
+            <span>${esc(startLabel)}</span>
+            <input type="number" min="0" max="${ACTION_TIME_MAX}" step="0.05" value="${slot.start}" data-param="start">
+            <button type="button" class="xjzl-as-mini-btn" data-param-act="mark-start" title="${esc(markTitle)}">
+              <i class="fa-solid fa-crosshairs"></i>
+            </button>
+          </label>
+          <label class="xjzl-as-param-field">
+            <span>${esc(endLabel)}</span>
+            <input type="number" min="0" max="${ACTION_TIME_MAX}" step="0.05" value="${esc(endVal)}" placeholder="${esc(endPh)}" data-param="end">
+            <button type="button" class="xjzl-as-mini-btn" data-param-act="mark-end" title="${esc(markTitle)}">
+              <i class="fa-solid fa-flag-checkered"></i>
+            </button>
+          </label>
+          <button type="button" class="xjzl-as-mini-btn" data-param-act="reset-trim" title="${esc(resetTrimTitle)}">
+            <i class="fa-solid fa-rotate-left"></i>
+          </button>
+        </div>
+        <div class="xjzl-as-params__row xjzl-as-params__row--rate">
+          <span class="xjzl-as-params__label">${esc(rateLabel)}</span>
+          <input type="range" min="${ACTION_RATE_MIN}" max="${ACTION_RATE_MAX}" step="0.05" value="${rate}" data-param="rate">
+          <output class="xjzl-as-params__out" data-param-rate-out="1">${rate}x</output>
+          <button type="button" class="xjzl-as-mini-btn" data-param-act="reset-rate" title="${esc(resetRateTitle)}">1x</button>
+          <span class="xjzl-as-params__badge" data-param-duration-badge="1"></span>
+        </div>
+      `;
+    }
+
+    _buildImageParamsHtml(slot) {
+      const isSheet = isSpriteSheetSlot(slot);
+      const staticModeLabel = loc("XJZL.DioramaProps.ActionSprites.ModeStatic", "静态立绘");
+      const sheetModeLabel = loc("XJZL.DioramaProps.ActionSprites.ModeSheet", "雪碧图序列");
+      const durationLabel = loc("XJZL.DioramaProps.ActionSprites.DurationMs", "显示时长(ms)");
+      const defaultDur = DEFAULT_IMAGE_DURATIONS[this.activeSlot] ?? 600;
+      const durPh = loc("XJZL.DioramaProps.ActionSprites.DurationDefault", "默认 {ms}ms", { ms: defaultDur });
+      const resetDurTitle = loc("XJZL.DioramaProps.ActionSprites.ResetDuration", "恢复默认时长");
+      const staticTip = this.activeSlot === "hit"
+        ? loc("XJZL.DioramaProps.ActionSprites.HitStaticTip", "受击静态图会自动叠加坡度击退、闪白与粒子。")
+        : loc("XJZL.DioramaProps.ActionSprites.ImageStaticTip", "填 0 使用槽位默认时长。");
+      const colsLabel = loc("XJZL.DioramaProps.ActionSprites.SheetCols", "列数");
+      const rowsLabel = loc("XJZL.DioramaProps.ActionSprites.SheetRows", "行数");
+      const framesLabel = loc("XJZL.DioramaProps.ActionSprites.SheetFrames", "有效帧");
+      const fpsLabel = loc("XJZL.DioramaProps.ActionSprites.SheetFps", "帧率");
+      const allFramesPh = loc("XJZL.DioramaProps.ActionSprites.SheetFramesAll", "全部");
+
+      const modeRow = `
+        <div class="xjzl-as-params__row xjzl-as-params__row--head">
+          <div class="xjzl-as-mode-switch" role="group">
+            <button type="button" class="xjzl-as-mode-btn ${!isSheet ? "is-on" : ""}" data-param-act="mode-static">${esc(staticModeLabel)}</button>
+            <button type="button" class="xjzl-as-mode-btn ${isSheet ? "is-on" : ""}" data-param-act="mode-sheet">${esc(sheetModeLabel)}</button>
+          </div>
+          <span class="xjzl-as-params__badge" data-param-duration-badge="1"></span>
+        </div>
+      `;
+
+      if (!isSheet) {
+        if (this._isIdleSlot()) {
+          const idleImgTip = loc("XJZL.DioramaProps.ActionSprites.IdleStaticTip", "静态待机立绘无需额外裁剪；若使用多帧雪碧图可切换为雪碧图序列。");
+          return `
+            ${modeRow}
+            <div class="xjzl-as-params__row">
+              <span class="xjzl-as-params__tip">${esc(idleImgTip)}</span>
+            </div>
+          `;
+        }
+        const durVal = slot.duration > 0 ? String(slot.duration) : "";
+        return `
+          ${modeRow}
+          <div class="xjzl-as-params__row">
+            <label class="xjzl-as-param-field">
+              <span>${esc(durationLabel)}</span>
+              <input type="number" min="0" max="${ACTION_DURATION_MAX}" step="50" value="${esc(durVal)}" placeholder="${esc(durPh)}" data-param="duration">
+            </label>
+            <button type="button" class="xjzl-as-mini-btn" data-param-act="reset-duration" title="${esc(resetDurTitle)}">
+              <i class="fa-solid fa-rotate-left"></i>
+            </button>
+            <span class="xjzl-as-params__tip">${esc(staticTip)}</span>
+          </div>
+        `;
+      }
+
+      const framesVal = slot.frames > 0 ? String(slot.frames) : "";
+      return `
+        ${modeRow}
+        <div class="xjzl-as-params__row xjzl-as-params__row--grid">
+          <label class="xjzl-as-param-field">
+            <span>${esc(colsLabel)}</span>
+            <input type="number" min="${ACTION_SHEET_GRID_MIN}" max="${ACTION_SHEET_GRID_MAX}" step="1" value="${slot.cols}" data-param="cols">
+          </label>
+          <label class="xjzl-as-param-field">
+            <span>${esc(rowsLabel)}</span>
+            <input type="number" min="${ACTION_SHEET_GRID_MIN}" max="${ACTION_SHEET_GRID_MAX}" step="1" value="${slot.rows}" data-param="rows">
+          </label>
+          <label class="xjzl-as-param-field">
+            <span>${esc(framesLabel)}</span>
+            <input type="number" min="0" max="${ACTION_SHEET_GRID_MAX * ACTION_SHEET_GRID_MAX}" step="1" value="${esc(framesVal)}" placeholder="${esc(allFramesPh)}" data-param="frames">
+          </label>
+          <label class="xjzl-as-param-field">
+            <span>${esc(fpsLabel)}</span>
+            <input type="number" min="${ACTION_SHEET_FPS_MIN}" max="${ACTION_SHEET_FPS_MAX}" step="1" value="${slot.fps}" data-param="fps">
+          </label>
+        </div>
+      `;
+    }
+
+    _syncPreviewParamsReadout() {
+      const root = this.element;
+      if (!root) return;
+      const slot = this._getActiveNormalizedConfig();
+      const badgeEl = root.querySelector("[data-param-duration-badge]");
+      const rateOutEl = root.querySelector("[data-param-rate-out]");
+
+      if (isVideoActionSrc(slot.src)) {
+        if (rateOutEl) rateOutEl.textContent = `${slot.rate}x`;
+        if (badgeEl) {
+          const videoDur = this._previewPlayCtrl?.getDuration?.() ?? 0;
+          const timing = computeVideoClipTiming(videoDur, slot);
+          badgeEl.textContent = timing
+            ? loc("XJZL.DioramaProps.ActionSprites.ActualDuration", "实播 {sec}s", { sec: timing.wallSec.toFixed(2) })
+            : loc("XJZL.DioramaProps.ActionSprites.RateOnly", "倍速 {rate}x", { rate: slot.rate });
+        }
+        return;
+      }
+
+      if (isSpriteSheetSlot(slot)) {
+        const metrics = resolveSpriteSheetMetrics(slot);
+        if (badgeEl) {
+          badgeEl.textContent = loc("XJZL.DioramaProps.ActionSprites.SheetSummaryBadge", "{frames} 帧 · {sec}s", {
+            frames: metrics.frameCount,
+            sec: (metrics.durationMs / 1000).toFixed(2)
+          });
+        }
+      } else if (badgeEl) {
+        if (this._isIdleSlot()) {
+          badgeEl.textContent = loc("XJZL.DioramaProps.ActionSprites.IdleStaticBadge", "Rutz 原生");
+        } else {
+          const ms = resolveStaticImageDurationMs(this.activeSlot, slot);
+          badgeEl.textContent = loc("XJZL.DioramaProps.ActionSprites.StaticDurationBadge", "显示 {ms}ms", { ms });
+        }
       }
     }
 
-    _replayActiveVideo() {
-      const video = this.element?.querySelector?.("[data-preview-media] video");
-      if (!video) return;
-      try {
-        video.currentTime = 0;
-      } catch {
-        // 忽略尚未加载完成时的 seek 限制
+    _syncPreviewParamsPanel({ forceRebuild = false } = {}) {
+      const root = this.element;
+      const box = root?.querySelector?.("[data-preview-params]");
+      if (!box) return;
+      const slot = this._getActiveNormalizedConfig();
+      const src = String(slot.src ?? "").trim();
+      if (!src) {
+        box.hidden = true;
+        box.innerHTML = "";
+        this._lastRenderedParamsMode = null;
+        return;
       }
-      video.play?.().catch?.(() => {});
+
+      const modeKey = isVideoActionSrc(src)
+        ? `video:${this.activeSlot}`
+        : (isSpriteSheetSlot(slot) ? `sheet:${this.activeSlot}` : `static:${this.activeSlot}`);
+
+      box.hidden = false;
+      if (forceRebuild || this._lastRenderedParamsMode !== modeKey) {
+        this._lastRenderedParamsMode = modeKey;
+        box.innerHTML = isVideoActionSrc(src)
+          ? this._buildVideoParamsHtml(slot)
+          : this._buildImageParamsHtml(slot);
+      }
+      this._syncPreviewParamsReadout();
+    }
+
+    _syncParamInputsFromSlot() {
+      const root = this.element;
+      const box = root?.querySelector?.("[data-preview-params]");
+      if (!box) return;
+      const slot = this._getActiveNormalizedConfig();
+      const setVal = (name, val) => {
+        const el = box.querySelector(`[data-param="${name}"]`);
+        if (el) el.value = String(val);
+      };
+      setVal("start", slot.start);
+      setVal("end", slot.end > slot.start ? slot.end : "");
+      setVal("rate", slot.rate);
+      setVal("duration", slot.duration > 0 ? slot.duration : "");
+      setVal("cols", slot.cols);
+      setVal("rows", slot.rows);
+      setVal("frames", slot.frames > 0 ? slot.frames : "");
+      setVal("fps", slot.fps);
+      this._syncPreviewParamsReadout();
+    }
+
+    _handleParamFieldChange(paramKey, rawVal, { commit = false } = {}) {
+      const target = this._getActiveTargetConfig();
+      if (!target) return;
+      const normalizeTarget = obj => (this._isIdleSlot() ? normalizeIdlePlayback(obj) : normalizeActionSlot(obj));
+      this._markDirty(this.mode, { slots: !this._isIdleSlot() });
+
+      if (paramKey === "rate") {
+        target.rate = clampActionRate(rawVal);
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      } else if (paramKey === "start") {
+        const nextStart = clampActionTime(rawVal);
+        target.start = nextStart;
+        if (commit) {
+          if (target.end > 0 && target.end <= nextStart) target.end = 0;
+          this._syncParamInputsFromSlot();
+        }
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      } else if (paramKey === "end") {
+        const num = Number(rawVal);
+        if (!Number.isFinite(num) || num <= 0) {
+          target.end = 0;
+        } else {
+          const clamped = clampActionTime(num);
+          target.end = commit && clamped <= target.start ? 0 : clamped;
+        }
+        if (commit) this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      } else if (paramKey === "duration" && !this._isIdleSlot()) {
+        target.duration = clampActionDuration(rawVal);
+        if (commit) this._syncParamInputsFromSlot();
+      } else if (paramKey === "cols" || paramKey === "rows") {
+        const nextGrid = clampSheetGrid(rawVal);
+        target[paramKey] = nextGrid;
+        const normalized = normalizeTarget(target);
+        target.frames = normalized.frames;
+        const renderedWasSheet = this._lastRenderedParamsMode === `sheet:${this.activeSlot}`;
+        const isNowSheet = normalized.cols * normalized.rows > 1;
+        if (commit && renderedWasSheet !== isNowSheet) {
+          this._syncSlotMetaDom(this.activeSlot);
+          this._syncDirtyHint();
+          this._refreshPreviewStage();
+          return;
+        }
+        if (commit) this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalized);
+      } else if (paramKey === "frames") {
+        const normalized = normalizeTarget({ ...target, frames: rawVal });
+        target.frames = normalized.frames;
+        if (commit) this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalized);
+      } else if (paramKey === "fps") {
+        target.fps = clampSheetFps(rawVal);
+        if (commit) this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      }
+
+      this._syncSlotMetaDom(this.activeSlot);
+      this._syncDirtyHint();
+      this._syncPreviewParamsReadout();
+    }
+
+    _handleParamAction(action) {
+      const target = this._getActiveTargetConfig();
+      if (!target) return;
+      const normalizeTarget = obj => (this._isIdleSlot() ? normalizeIdlePlayback(obj) : normalizeActionSlot(obj));
+
+      const isSlotTarget = !this._isIdleSlot();
+
+      if (action === "mark-start") {
+        const curTime = clampActionTime(this._previewPlayCtrl?.getCurrentTime?.() ?? 0);
+        target.start = curTime;
+        if (target.end > 0 && target.end <= curTime) target.end = 0;
+        this._markDirty(this.mode, { slots: isSlotTarget });
+        this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      } else if (action === "mark-end") {
+        const curTime = clampActionTime(this._previewPlayCtrl?.getCurrentTime?.() ?? 0);
+        const minEnd = clampActionTime(target.start + 0.05);
+        target.end = curTime > target.start ? curTime : minEnd;
+        this._markDirty(this.mode, { slots: isSlotTarget });
+        this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      } else if (action === "reset-trim") {
+        target.start = 0;
+        target.end = 0;
+        this._markDirty(this.mode, { slots: isSlotTarget });
+        this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      } else if (action === "reset-rate") {
+        target.rate = 1;
+        this._markDirty(this.mode, { slots: isSlotTarget });
+        this._syncParamInputsFromSlot();
+        this._previewPlayCtrl?.syncSlot?.(normalizeTarget(target));
+      } else if (action === "reset-duration" && !this._isIdleSlot()) {
+        target.duration = 0;
+        this._markDirty(this.mode, { slots: true });
+        this._syncParamInputsFromSlot();
+      } else if (action === "mode-static") {
+        target.cols = 1;
+        target.rows = 1;
+        target.frames = 0;
+        this._markDirty(this.mode, { slots: isSlotTarget });
+        this._syncSlotMetaDom(this.activeSlot);
+        this._syncDirtyHint();
+        this._refreshPreviewStage();
+        return;
+      } else if (action === "mode-sheet") {
+        if (clampSheetGrid(target.cols) * clampSheetGrid(target.rows) <= 1) {
+          target.cols = 4;
+          target.rows = 2;
+          target.frames = 0;
+          target.fps = target.fps || DEFAULT_SHEET_FPS;
+        }
+        this._markDirty(this.mode, { slots: isSlotTarget });
+        this._syncSlotMetaDom(this.activeSlot);
+        this._syncDirtyHint();
+        this._refreshPreviewStage();
+        return;
+      }
+
+      this._syncSlotMetaDom(this.activeSlot);
+      this._syncDirtyHint();
+      this._syncPreviewParamsReadout();
     }
 
     _refreshPreviewStage() {
       const root = this.element;
       if (!root) return;
+      this._stopPreviewLoop();
+      const previewToken = this._previewToken;
+
+      const isIdle = this._isIdleSlot();
       const metaEntry = ACTION_SLOT_META.find(m => m.key === this.activeSlot) ?? ACTION_SLOT_META[0];
-      const slot = this.currentDraft().slots[this.activeSlot] ?? { src: "", scale: 1 };
+      const slot = this._getActiveNormalizedConfig();
       const src = String(slot.src ?? "").trim();
       const isVideo = Boolean(src) && isVideoActionSrc(src);
+      const isSheet = Boolean(src) && !isVideo && isSpriteSheetSlot(slot);
 
       const titleEl = root.querySelector("[data-preview-slot-name]");
       const fileEl = root.querySelector("[data-preview-file]");
       const metaEl = root.querySelector("[data-preview-meta]");
       const mediaBox = root.querySelector("[data-preview-media]");
+      const playToggleBtn = root.querySelector("[data-preview-toggle-play]");
       const replayBtn = root.querySelector("[data-preview-replay]");
       const loopBtn = root.querySelector("[data-preview-loop]");
+      const timeEl = root.querySelector("[data-preview-time]");
 
       if (titleEl) {
-        titleEl.textContent = `${loc(metaEntry.labelKey, metaEntry.fallbackLabel)} · ${loc("XJZL.DioramaProps.ActionSprites.PreviewTitle", "实时预览")}`;
+        const slotLabel = isIdle
+          ? loc("XJZL.DioramaProps.ActionSprites.IdleSlotTitle", "待机立牌（原始）")
+          : loc(metaEntry.labelKey, metaEntry.fallbackLabel);
+        titleEl.textContent = `${slotLabel} · ${loc("XJZL.DioramaProps.ActionSprites.PreviewTitle", "实时预览")}`;
       }
       if (fileEl) {
         fileEl.textContent = src ? formatMediaBasename(src) : "";
       }
-      if (replayBtn) replayBtn.hidden = !isVideo;
+      const showAnimCtrls = isVideo || isSheet;
+      if (playToggleBtn) playToggleBtn.hidden = !showAnimCtrls;
+      if (replayBtn) replayBtn.hidden = !showAnimCtrls;
       if (loopBtn) {
-        loopBtn.hidden = !isVideo;
+        loopBtn.hidden = !showAnimCtrls;
         loopBtn.classList.toggle("is-on", this.loopPreview);
+      }
+      if (timeEl) {
+        timeEl.hidden = !isVideo;
+        timeEl.textContent = "";
       }
 
       this._syncPreviewScale();
+      this._syncPreviewParamsPanel({ forceRebuild: true });
 
       if (!mediaBox) return;
       const oldVideo = mediaBox.querySelector("video");
@@ -851,41 +1494,272 @@ function getActionSpriteAppClass() {
         video.className = "xjzl-as-stage__asset";
         video.muted = true;
         video.autoplay = true;
-        video.loop = this.loopPreview;
+        video.loop = false;
         video.playsInline = true;
         video.crossOrigin = "anonymous";
+
+        let curSlot = slot;
+        const updateVideoTimeReadout = () => {
+          if (!timeEl) return;
+          const cur = Number(video.currentTime) || 0;
+          const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+          timeEl.textContent = dur > 0 ? `${cur.toFixed(2)}s / ${dur.toFixed(2)}s` : `${cur.toFixed(2)}s`;
+        };
+        const applyClipBounds = ({ seekToStart = false } = {}) => {
+          const timing = computeVideoClipTiming(video.duration, curSlot);
+          try {
+            video.playbackRate = curSlot.rate;
+            if (seekToStart) {
+              video.currentTime = timing ? timing.effectiveStart : curSlot.start;
+            }
+          } catch {
+            // 忽略视频未加载完成时的属性设置异常
+          }
+          return timing;
+        };
+
+        const tickVideo = () => {
+          if (previewToken !== this._previewToken || !mediaBox.contains(video)) return;
+          const timing = computeVideoClipTiming(video.duration, curSlot);
+          const endLead = timing?.hasCustomEnd
+            ? computeClipEndLeadSec(timing.effectiveStart, timing.effectiveEnd, 0.015)
+            : 0;
+          if (timing?.hasCustomEnd && !video.paused && video.currentTime >= timing.effectiveEnd - endLead) {
+            if (this.loopPreview) {
+              try {
+                video.currentTime = timing.effectiveStart;
+              } catch {
+                // 忽略 seek 异常
+              }
+            } else {
+              video.pause?.();
+              try {
+                video.currentTime = timing.effectiveEnd;
+              } catch {
+                // 忽略 seek 异常
+              }
+              this._syncPlayToggleBtn(true);
+            }
+          }
+          updateVideoTimeReadout();
+          if (typeof globalThis.requestAnimationFrame === "function") {
+            this._previewRaf = globalThis.requestAnimationFrame(tickVideo);
+          }
+        };
+
+        const seekBackToClipStartIfOutside = timing => {
+          if (!timing) return;
+          const cur = Number(video.currentTime) || 0;
+          const endLead = computeClipEndLeadSec(timing.effectiveStart, timing.effectiveEnd, 0.02);
+          if (video.ended || cur < timing.effectiveStart - 0.02 || cur >= timing.effectiveEnd - endLead) {
+            try { video.currentTime = timing.effectiveStart; } catch { /* 忽略 seek 异常 */ }
+          }
+        };
+
+        this._previewPlayCtrl = {
+          getCurrentTime: () => Number(video.currentTime) || 0,
+          getDuration: () => Number(video.duration) || 0,
+          syncSlot: nextSlot => {
+            curSlot = nextSlot;
+            applyClipBounds({ seekToStart: false });
+          },
+          setLoop: () => {
+            if (this.loopPreview && video.paused) {
+              seekBackToClipStartIfOutside(applyClipBounds({ seekToStart: false }));
+              video.play?.().catch?.(() => {});
+              this._syncPlayToggleBtn(false);
+            }
+          },
+          togglePlay: () => {
+            if (video.paused) {
+              seekBackToClipStartIfOutside(applyClipBounds({ seekToStart: false }));
+              video.play?.().catch?.(() => {});
+              this._syncPlayToggleBtn(false);
+            } else {
+              video.pause?.();
+              this._syncPlayToggleBtn(true);
+            }
+          },
+          replay: () => {
+            applyClipBounds({ seekToStart: true });
+            video.play?.().catch?.(() => {});
+            this._syncPlayToggleBtn(false);
+          }
+        };
+
         video.addEventListener("loadeddata", () => {
-          if (!mediaBox.contains(video)) return;
+          if (previewToken !== this._previewToken || !mediaBox.contains(video)) return;
           const dur = Number.isFinite(video.duration) && video.duration > 0 ? ` · ${video.duration.toFixed(2)}s` : "";
           if (metaEl) {
             metaEl.textContent = `${video.videoWidth || "?"} × ${video.videoHeight || "?"}${dur} · ${loc("XJZL.DioramaProps.ActionSprites.VideoTag", "视频")}`;
           }
+          applyClipBounds({ seekToStart: curSlot.start > 0 });
+          this._syncPreviewParamsReadout();
+          updateVideoTimeReadout();
+        });
+        video.addEventListener("ended", () => {
+          if (previewToken !== this._previewToken || !mediaBox.contains(video)) return;
+          if (this.loopPreview) {
+            applyClipBounds({ seekToStart: true });
+            video.play?.().catch?.(() => {});
+          } else {
+            this._syncPlayToggleBtn(true);
+          }
         });
         video.addEventListener("error", () => {
-          if (!mediaBox.contains(video)) return;
+          if (previewToken !== this._previewToken || !mediaBox.contains(video)) return;
+          this._stopPreviewLoop();
           if (metaEl) metaEl.textContent = "加载失败";
           mediaBox.innerHTML = `<div class="xjzl-as-stage__error"><i class="fa-solid fa-triangle-exclamation"></i><span>${esc(loc("XJZL.DioramaProps.ActionSprites.PreviewError", "无法加载该媒体文件，请检查路径或格式。"))}</span></div>`;
         });
         video.src = src;
         mediaBox.replaceChildren(video);
+        this._syncPlayToggleBtn(false);
         video.play?.().catch?.(() => {});
+        if (typeof globalThis.requestAnimationFrame === "function") {
+          this._previewRaf = globalThis.requestAnimationFrame(tickVideo);
+        }
       } else {
         const img = globalThis.document.createElement("img");
         img.className = "xjzl-as-stage__asset";
         img.alt = "";
+        let curSlot = slot;
+        let sheetMetrics = isSheet ? resolveSpriteSheetMetrics(curSlot) : null;
+        let sheetCanvas = null;
+        let sheetCtx = null;
+        let sheetStartAt = performance.now();
+        let sheetPaused = false;
+        let sheetPausedAtFrame = 0;
+
+        if (isSheet) {
+          const maybeCanvas = globalThis.document.createElement("canvas");
+          const ctx = maybeCanvas?.getContext?.("2d") ?? null;
+          if (ctx) {
+            sheetCanvas = maybeCanvas;
+            sheetCanvas.className = "xjzl-as-stage__asset";
+            sheetCtx = ctx;
+          }
+        }
+
+        const drawSheetFrame = frameIdx => {
+          if (!sheetCanvas || !sheetCtx || !sheetMetrics) return;
+          const nw = img.naturalWidth || img.width || 0;
+          const nh = img.naturalHeight || img.height || 0;
+          if (!nw || !nh) return;
+          const fw = Math.max(1, Math.floor(nw / sheetMetrics.cols));
+          const fh = Math.max(1, Math.floor(nh / sheetMetrics.rows));
+          if (sheetCanvas.width !== fw || sheetCanvas.height !== fh) {
+            sheetCanvas.width = fw;
+            sheetCanvas.height = fh;
+          }
+          const idx = Math.max(0, Math.min(sheetMetrics.frameCount - 1, frameIdx));
+          const col = idx % sheetMetrics.cols;
+          const row = Math.floor(idx / sheetMetrics.cols);
+          sheetCtx.clearRect(0, 0, fw, fh);
+          sheetCtx.drawImage(img, col * fw, row * fh, fw, fh, 0, 0, fw, fh);
+        };
+
+        const tickSheet = now => {
+          if (previewToken !== this._previewToken || !sheetCanvas || !mediaBox.contains(sheetCanvas)) return;
+          if (!sheetPaused && sheetMetrics) {
+            const elapsedSec = Math.max(0, (now - sheetStartAt) / 1000);
+            const rawFrame = Math.floor(elapsedSec * sheetMetrics.fps);
+            if (rawFrame >= sheetMetrics.frameCount) {
+              if (this.loopPreview) {
+                sheetStartAt = now;
+                sheetPausedAtFrame = 0;
+                drawSheetFrame(0);
+              } else {
+                sheetPausedAtFrame = sheetMetrics.frameCount - 1;
+                drawSheetFrame(sheetPausedAtFrame);
+                sheetPaused = true;
+                this._syncPlayToggleBtn(true);
+              }
+            } else {
+              sheetPausedAtFrame = rawFrame;
+              drawSheetFrame(rawFrame);
+            }
+          }
+          if (!sheetPaused && typeof globalThis.requestAnimationFrame === "function") {
+            this._previewRaf = globalThis.requestAnimationFrame(tickSheet);
+          } else {
+            this._previewRaf = 0;
+          }
+        };
+
+        if (isSheet) {
+          this._previewPlayCtrl = {
+            syncSlot: nextSlot => {
+              curSlot = nextSlot;
+              sheetMetrics = resolveSpriteSheetMetrics(curSlot);
+              sheetStartAt = performance.now();
+              if (sheetPaused) drawSheetFrame(sheetPausedAtFrame);
+            },
+            setLoop: () => {
+              if (this.loopPreview && sheetPaused) {
+                sheetPaused = false;
+                sheetStartAt = performance.now();
+                this._syncPlayToggleBtn(false);
+                if (!this._previewRaf && typeof globalThis.requestAnimationFrame === "function") {
+                  this._previewRaf = globalThis.requestAnimationFrame(tickSheet);
+                }
+              }
+            },
+            togglePlay: () => {
+              if (sheetPaused) {
+                sheetPaused = false;
+                const frameDurMs = 1000 / Math.max(1, sheetMetrics?.fps ?? 12);
+                const startFrame = sheetPausedAtFrame >= (sheetMetrics?.frameCount ?? 1) - 1 ? 0 : sheetPausedAtFrame;
+                sheetStartAt = performance.now() - startFrame * frameDurMs;
+                this._syncPlayToggleBtn(false);
+                if (!this._previewRaf && typeof globalThis.requestAnimationFrame === "function") {
+                  this._previewRaf = globalThis.requestAnimationFrame(tickSheet);
+                }
+              } else {
+                sheetPaused = true;
+                this._syncPlayToggleBtn(true);
+              }
+            },
+            replay: () => {
+              sheetPaused = false;
+              sheetPausedAtFrame = 0;
+              sheetStartAt = performance.now();
+              drawSheetFrame(0);
+              this._syncPlayToggleBtn(false);
+              if (!this._previewRaf && typeof globalThis.requestAnimationFrame === "function") {
+                this._previewRaf = globalThis.requestAnimationFrame(tickSheet);
+              }
+            }
+          };
+        }
+
         img.addEventListener("load", () => {
-          if (!mediaBox.contains(img)) return;
+          if (previewToken !== this._previewToken) return;
+          if (!sheetCanvas && !mediaBox.contains(img)) return;
+          if (sheetCanvas && !mediaBox.contains(sheetCanvas)) return;
           if (metaEl) {
-            metaEl.textContent = `${img.naturalWidth || "?"} × ${img.naturalHeight || "?"} · ${loc("XJZL.DioramaProps.ActionSprites.ImageTag", "图片")}`;
+            const tag = isSheet
+              ? loc("XJZL.DioramaProps.ActionSprites.SheetTag", "雪碧图")
+              : loc("XJZL.DioramaProps.ActionSprites.ImageTag", "图片");
+            metaEl.textContent = `${img.naturalWidth || "?"} × ${img.naturalHeight || "?"} · ${tag}`;
+          }
+          if (sheetCanvas) {
+            sheetStartAt = performance.now();
+            drawSheetFrame(0);
+            this._syncPlayToggleBtn(false);
+            if (typeof globalThis.requestAnimationFrame === "function") {
+              this._previewRaf = globalThis.requestAnimationFrame(tickSheet);
+            }
           }
         });
         img.addEventListener("error", () => {
-          if (!mediaBox.contains(img)) return;
+          if (previewToken !== this._previewToken) return;
+          this._stopPreviewLoop();
           if (metaEl) metaEl.textContent = "加载失败";
           mediaBox.innerHTML = `<div class="xjzl-as-stage__error"><i class="fa-solid fa-triangle-exclamation"></i><span>${esc(loc("XJZL.DioramaProps.ActionSprites.PreviewError", "无法加载该媒体文件，请检查路径或格式。"))}</span></div>`;
         });
         img.src = src;
-        mediaBox.replaceChildren(img);
+        mediaBox.replaceChildren(sheetCanvas ?? img);
       }
     }
 
@@ -916,11 +1790,14 @@ function getActionSpriteAppClass() {
       let anySaved = false;
       try {
         for (const m of modesToSave) {
-          const saved = await saveActionSpritesForMode(this.context, m, this.drafts[m]);
+          const saved = await saveActionSpritesForMode(this.context, m, this.drafts[m], {
+            includeSlots: Boolean(this.slotsDirtyByMode[m])
+          });
           if (!saved) {
             throw new Error(`Action sprites update cancelled or rejected for mode "${m}"`);
           }
           this.dirtyByMode[m] = false;
+          this.slotsDirtyByMode[m] = false;
           anySaved = true;
         }
 
@@ -939,6 +1816,7 @@ function getActionSpriteAppClass() {
 
     /** 关闭时暂停预览，保留当前画面直到窗口移除。 */
     async close(options) {
+      this._stopPreviewLoop();
       const video = this.element?.querySelector?.("[data-preview-media] video");
       if (video) {
         try {
@@ -975,6 +1853,7 @@ export function openActionSpriteConfigWindow({
   initialMode = null,
   initialSlot = null,
   idlePreviewSrc = "",
+  rutzPanel = null,
   onSaved = null
 } = {}) {
   if (!context) return null;
@@ -988,6 +1867,7 @@ export function openActionSpriteConfigWindow({
       mode: initialMode,
       initialSlot,
       idlePreviewSrc,
+      rutzPanel,
       onSaved
     });
     existing.bringToFront?.();
@@ -999,6 +1879,7 @@ export function openActionSpriteConfigWindow({
     initialMode,
     initialSlot,
     idlePreviewSrc,
+    rutzPanel,
     onSaved
   });
   openConfigApps.set(context.targetKey, app);
@@ -1040,8 +1921,9 @@ function mountActionSpriteSection(app, root, { allowFallback = false } = {}) {
   const refreshSummary = () => {
     const mode = activeMode();
     const sprites = readActionSpritesForMode(context, mode);
-    section.innerHTML = buildEntrySectionHtml(context, mode, sprites);
-    section._xjzlSummaryState = { mode, sprites };
+    const idleSrc = resolveIdleSrcForMode(context, mode, rutzPanel);
+    section.innerHTML = buildEntrySectionHtml(context, mode, sprites, idleSrc);
+    section._xjzlSummaryState = { mode, sprites, idleSrc };
   };
   section._xjzlRefreshSummary = refreshSummary;
 
@@ -1071,12 +1953,13 @@ function mountActionSpriteSection(app, root, { allowFallback = false } = {}) {
 
     const mode = activeMode();
     const initialSlot = slotBtn?.dataset?.actionOpenSlot ?? null;
-    const idlePreviewSrc = resolveIdlePreviewSrc(context, rutzPanel);
+    const idlePreviewSrc = resolveIdleSrcForMode(context, mode, rutzPanel);
     openActionSpriteConfigWindow({
       context,
       initialMode: mode,
       initialSlot,
       idlePreviewSrc,
+      rutzPanel,
       onSaved: () => {
         if (section.isConnected) refreshSummary();
       }

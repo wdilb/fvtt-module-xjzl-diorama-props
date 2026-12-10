@@ -23,9 +23,13 @@ import {
     disposeTokenActionSprites,
     ensureActionMediaReady,
     hasActiveDioramaActionSprites,
+    hasActiveDioramaIdlePlayback,
+    holdCustomIdleStandeeTokens,
     isRendererFlatOrUnavailable,
     isTokenBlockedForAction,
+    pauseDioramaIdleVideos,
     resolveActionSlot,
+    restoreCustomIdleStandeeTokens,
     stopDioramaActionSlot,
     stopDioramaActionSprites,
     triggerDioramaAction,
@@ -1094,18 +1098,25 @@ export function installDioramaRendererFxPatch(renderer) {
     const proto = renderer && typeof renderer.setEffects === "function" ? renderer : null;
     if (!proto || typeof proto.setEffects !== "function") return false;
     if (proto[PATCHED_RENDERER_FX]) return true;
-    const methodNames = ["_standeeLayout", "_drawStandees", "_drawAreaEdges", "setHighlights", "needsFrame", "render", "setEffects"];
+    const methodNames = ["_standeeLayout", "_drawStandees", "_drawAreaEdges", "setHighlights", "needsFrame", "render", "pauseVideos", "setEffects"];
     const originalDescriptors = new Map(methodNames.map(name => [name, Object.getOwnPropertyDescriptor(proto, name)]));
     const originalMethods = new Map(methodNames.map(name => [name, proto[name]]));
 
     if (typeof proto._standeeLayout === "function") {
         const origStandeeLayout = proto._standeeLayout;
         proto._standeeLayout = function xjzlDioramaStandeeLayout(cam, ...rest) {
-            const layout = origStandeeLayout.call(this, cam, ...rest);
+            const idleEnabled = getDioramaSetting("dioramaActionSprites");
+            const heldTokens = holdCustomIdleStandeeTokens(this, { enabled: idleEnabled });
+            let layout;
+            try {
+                layout = origStandeeLayout.call(this, cam, ...rest);
+            } finally {
+                restoreCustomIdleStandeeTokens(heldTokens);
+            }
             if (!Array.isArray(layout)) return layout;
 
             const now = performance.now();
-            applyActionSpritesToStandeeLayout(this, layout, cam, now);
+            applyActionSpritesToStandeeLayout(this, layout, cam, now, { idleEnabled });
             if (activeStandeeReactions.size === 0) return layout;
 
             const camRight = cam?.right ?? [1, 0, 0];
@@ -1261,8 +1272,18 @@ export function installDioramaRendererFxPatch(renderer) {
             return Boolean(origNeedsFrame.call(this, ...rest))
                 || pruneExpiredStandeeReactions()
                 || hasActiveDioramaActionSprites()
+                || hasActiveDioramaIdlePlayback(this)
                 || isUltimateStageActive()
                 || hasAnimated3DAuras(this);
+        };
+    }
+
+    if (typeof proto.pauseVideos === "function") {
+        const origPauseVideos = proto.pauseVideos;
+        proto.pauseVideos = function xjzlDioramaPauseVideos(...rest) {
+            const res = origPauseVideos.apply(this, rest);
+            pauseDioramaIdleVideos(this);
+            return res;
         };
     }
 
