@@ -8,7 +8,7 @@
  */
 import { DIORAMA_TILE_POINTER, installDioramaLeftPointer } from "./diorama-left-pointer.mjs";
 import { installDioramaMeterUnits } from "./diorama-units.mjs";
-import { areDioramaAuraEffectsEnabled, getSystemViewApi, mixColor, readSystemAuraVisual } from "./diorama-system-bridge.mjs";
+import { areDioramaAuraEffectsEnabled, areDioramaHitEffectsEnabled, getSystemViewApi, mixColor, readSystemAuraVisual } from "./diorama-system-bridge.mjs";
 import { getDioramaNumberSetting, getDioramaSetting, registerDioramaSettings } from "./diorama-settings.mjs";
 import {
     getDioramaFxMasterOverlayElement,
@@ -20,23 +20,34 @@ import { deactivateDioramaRenderPass, installDioramaRenderPass } from "./diorama
 import { installDioramaLightColorCompat, restoreDioramaLightColorCompat } from "./diorama-light-color-compat.mjs";
 import {
     applyActionSpritesToStandeeLayout,
+    buildUltimateTarget3DEffects,
     disposeTokenActionSprites,
     ensureActionMediaReady,
+    ensureUltimateTargetFxMediaReady,
+    extendTaggedDioramaActions,
+    filterValidUltimateTargets,
     hasActiveDioramaActionSprites,
     hasActiveDioramaIdlePlayback,
+    hasActiveUltimateTargetFx,
     holdCustomIdleStandeeTokens,
     isRendererFlatOrUnavailable,
     isTokenBlockedForAction,
     pauseDioramaIdleVideos,
     resolveActionSlot,
+    resolveActionSpritesForDoc,
     restoreCustomIdleStandeeTokens,
+    startUltimateTargetFx,
     stopDioramaActionSlot,
     stopDioramaActionSprites,
+    stopTaggedDioramaActions,
+    stopUltimateTargetFx,
     triggerDioramaAction,
-    warmSceneActionSprites
+    warmSceneActionSprites,
+    warmUltimateTargetFxMedia
 } from "./diorama-action-sprites.mjs";
 import {
     extendUltimateStageDuration,
+    focusUltimateStageOnTargets,
     isUltimateStageActive,
     startUltimateStage,
     stopUltimateStage
@@ -1069,6 +1080,39 @@ function sampleStandeeReaction(progress) {
     };
 }
 
+function sampleSustainedStandeeReaction(elapsedMs, durationMs) {
+    const dur = Math.max(120, Number(durationMs) || 120);
+    const t = clamp(Number(elapsedMs) || 0, 0, dur);
+    const attackIn = 90;
+    const recoverOut = Math.min(140, dur * 0.25);
+    const releaseAt = Math.max(attackIn, dur - recoverOut);
+    if (t < attackIn) {
+        const k = t / attackIn;
+        const ease = 1 - Math.pow(1 - k, 3);
+        return {
+            offset: 0.95 * ease,
+            squash: 0.85 * ease,
+            flash: 0.95 * ease
+        };
+    }
+    if (t > releaseAt) {
+        const k = (t - releaseAt) / Math.max(1, dur - releaseAt);
+        const ease = 1 - k * k;
+        const holdOffset = 0.62 + Math.sin(releaseAt * 0.058) * 0.14;
+        const holdFlash = 0.42 + 0.44 * (0.5 + 0.5 * Math.sin(releaseAt * 0.026));
+        return {
+            offset: holdOffset * ease,
+            squash: 0.25 * ease,
+            flash: holdFlash * ease
+        };
+    }
+    return {
+        offset: 0.62 + Math.sin(t * 0.058) * 0.18 + Math.sin(t * 0.023) * 0.08,
+        squash: 0.25 + Math.sin(t * 0.048) * 0.35,
+        flash: 0.42 + 0.44 * (0.5 + 0.5 * Math.sin(t * 0.026))
+    };
+}
+
 function pruneExpiredStandeeReactions(now = performance.now()) {
     let activeCount = 0;
     for (const [id, r] of activeStandeeReactions) {
@@ -1098,7 +1142,7 @@ export function installDioramaRendererFxPatch(renderer) {
     const proto = renderer && typeof renderer.setEffects === "function" ? renderer : null;
     if (!proto || typeof proto.setEffects !== "function") return false;
     if (proto[PATCHED_RENDERER_FX]) return true;
-    const methodNames = ["_standeeLayout", "_drawStandees", "_drawAreaEdges", "setHighlights", "needsFrame", "render", "pauseVideos", "setEffects"];
+    const methodNames = ["_standeeLayout", "_drawStandees", "_drawAreaEdges", "_fxLayout", "setHighlights", "needsFrame", "render", "pauseVideos", "setEffects"];
     const originalDescriptors = new Map(methodNames.map(name => [name, Object.getOwnPropertyDescriptor(proto, name)]));
     const originalMethods = new Map(methodNames.map(name => [name, proto[name]]));
 
@@ -1135,7 +1179,9 @@ export function installDioramaRendererFxPatch(renderer) {
                 }
 
                 const progress = elapsed / r.duration;
-                const frame = sampleStandeeReaction(progress);
+                const frame = r.sustained
+                    ? sampleSustainedStandeeReaction(elapsed, r.duration)
+                    : sampleStandeeReaction(progress);
                 const dirX = r.hasWorldDir ? r.dirX : camRight[0];
                 const dirZ = r.hasWorldDir ? r.dirZ : camRight[2];
 
@@ -1197,6 +1243,46 @@ export function installDioramaRendererFxPatch(renderer) {
                 L._xjzlHitExtra = [fr * extraGain, fg * extraGain, fb * extraGain];
             }
             return layout;
+        };
+    }
+
+    if (typeof proto._fxLayout === "function") {
+        const origFxLayout = proto._fxLayout;
+        proto._fxLayout = function xjzlDioramaFxLayout(cam, ...rest) {
+            const res = origFxLayout.call(this, cam, ...rest);
+            if (!res?.quads?.length || !Array.isArray(this.effects) || !Array.isArray(cam?.back) || cam.back.length < 3) {
+                return res;
+            }
+            const boostByRec = new Map();
+            for (const e of this.effects) {
+                const boost = Number(e?.xjzlFrontBoost);
+                if (!(boost > 0) || !e?.source) continue;
+                const rec = this.fxTex?.get?.(e.source) ?? e.rec ?? null;
+                if (!rec) continue;
+                const prev = boostByRec.get(rec) ?? 0;
+                if (boost > prev) boostByRec.set(rec, boost);
+            }
+            if (boostByRec.size === 0) return res;
+
+            let shifted = false;
+            const bx = Number(cam.back[0]) || 0;
+            const by = Number(cam.back[1]) || 0;
+            const bz = Number(cam.back[2]) || 0;
+            for (const q of res.quads) {
+                const boost = q?.rec ? boostByRec.get(q.rec) : 0;
+                if (!(boost > 0) || !Array.isArray(q.p0) || q.p0.length < 3) continue;
+                q.p0 = [
+                    q.p0[0] + bx * boost,
+                    q.p0[1] + by * boost,
+                    q.p0[2] + bz * boost
+                ];
+                if (Number.isFinite(q.depth)) q.depth += boost;
+                shifted = true;
+            }
+            if (shifted) {
+                res.quads.sort((a, b) => (a.depth ?? 0) - (b.depth ?? 0));
+            }
+            return res;
         };
     }
 
@@ -1272,6 +1358,7 @@ export function installDioramaRendererFxPatch(renderer) {
             return Boolean(origNeedsFrame.call(this, ...rest))
                 || pruneExpiredStandeeReactions()
                 || hasActiveDioramaActionSprites()
+                || hasActiveUltimateTargetFx()
                 || hasActiveDioramaIdlePlayback(this)
                 || isUltimateStageActive()
                 || hasAnimated3DAuras(this);
@@ -1291,7 +1378,11 @@ export function installDioramaRendererFxPatch(renderer) {
         const origRender = proto.render;
         proto.render = function xjzlDioramaRender(...rest) {
             const result = origRender.apply(this, rest);
-            const view = getOpenDioramaView();
+            const openView = getOpenDioramaView();
+            if (openView?.renderer === this && activeUltimateMapKey !== null && getDioramaViewMapKey(openView) !== activeUltimateMapKey) {
+                cancelUltimateOnMapChange(openView);
+            }
+            const view = openView;
             if (view?.renderer === this && getDioramaView() === view) {
                 if (leftPointerView !== view) onDioramaOpen();
                 else {
@@ -1313,7 +1404,10 @@ export function installDioramaRendererFxPatch(renderer) {
         }
         const now = performance.now();
         const view = getDioramaView();
-        if (view && (pruneExpiredStandeeReactions(now) || activeHitEffects.length > 0)) {
+        if (activeUltimateMapKey !== null && view && getDioramaViewMapKey(view) !== activeUltimateMapKey) {
+            cancelUltimateOnMapChange(view);
+        }
+        if (view && (pruneExpiredStandeeReactions(now) || activeHitEffects.length > 0 || hasActiveUltimateTargetFx(now))) {
             view._wakeAt = now;
         }
         const extras = buildInjected3DEffects(this, now);
@@ -2931,14 +3025,70 @@ function releaseHitCanvas(fx) {
     }
 }
 
+const LINKED_DIRECT_DAMAGE_SOURCES = new Set(["move", "basic", "both"]);
+const LINKED_ATTACK_WINDOW_MS = 450;
+const linkedAttackSessions = new Map();
+
+/** 计算联动攻击时目标受击应当介入的后半段延迟（默认位于有效挥砍动作的 ~68% 处）。 */
+export function computeLinkedAttackImpactDelayMs(durationMs, { isVideo = false } = {}) {
+    const raw = Number(durationMs) || 0;
+    const effectiveMs = isVideo ? Math.max(180, raw - 250) : Math.max(180, raw);
+    return Math.min(effectiveMs, Math.min(2600, Math.max(180, Math.round(effectiveMs * 0.68))));
+}
+
+function flushLinkedAttackSession(session) {
+    if (!session || session.flushed) return;
+    session.flushed = true;
+    if (session.timerId) {
+        globalThis.clearTimeout?.(session.timerId);
+        session.timerId = 0;
+    }
+    if (session.cancelled) {
+        session.pendingHits.length = 0;
+        return;
+    }
+    const hits = session.pendingHits.splice(0);
+    for (const hitSpec of hits) {
+        if (!isDioramaOpen() || hitSpec?.token?.destroyed) continue;
+        playDioramaHitEffectNow(hitSpec);
+    }
+}
+
+function scheduleLinkedAttackSession(session, delayMs) {
+    if (!session || session.flushed || session.cancelled) return;
+    if (session.timerId) {
+        globalThis.clearTimeout?.(session.timerId);
+        session.timerId = 0;
+    }
+    const safeDelay = Math.round(Number(delayMs) || 0);
+    if (safeDelay <= 0 || typeof globalThis.setTimeout !== "function") {
+        flushLinkedAttackSession(session);
+        return;
+    }
+    session.timerId = globalThis.setTimeout(() => {
+        session.timerId = 0;
+        flushLinkedAttackSession(session);
+    }, safeDelay);
+}
+
+function clearPendingLinkedHits() {
+    for (const session of linkedAttackSessions.values()) {
+        session.cancelled = true;
+        if (session.timerId) {
+            globalThis.clearTimeout?.(session.timerId);
+            session.timerId = 0;
+        }
+        session.pendingHits.length = 0;
+    }
+    linkedAttackSessions.clear();
+}
+
 /**
- * 在 2.5D 视角下播放受击反馈：
- * - 驱动 WebGL 立牌本体沿攻击反向击退、挤压拉伸、纸牌倾倒与像素精准闪光（底环保持静止）；
- * - 非光敏模式下同步在立牌 3D 胸口处注入 `mode: "upright"` 竖立斩痕/火星/暴击锋芒并投射地形瞬间反光。
+ * 在 2.5D 视角下立即执行单次受击立牌反应与 3D 斩痕渲染。
  * @param {object} spec - combat-fx-manager 传入的受击参数与离屏笔触画布
  * @returns {boolean} 是否在 2.5D 模式下已接管播放
  */
-export function playDioramaHitEffect(spec) {
+function playDioramaHitEffectNow(spec) {
     if (!isDioramaOpen() || !spec?.token) return false;
     const token = spec.token;
     const tokenId = String(token.document?.id ?? token.id ?? "");
@@ -3102,22 +3252,127 @@ export function playDioramaHitEffect(spec) {
     return true;
 }
 
-/** 立即停止并清理 2.5D 视图中的全部立牌受击动作与 3D 斩痕特效。 */
+/**
+ * 在 2.5D 视角下播放受击反馈：
+ * - 若攻击者开启了“应用伤害时联动播放”且伤害来源属于直接出手（`move`/`basic`/`both`），
+ *   先在 450ms 群体窗内触发一次攻击者动作，再将受击反馈错峰延迟 `180ms`（光敏模式零延迟）接入；
+ * - 否则直接驱动受击立牌反馈与 3D 斩痕特效。
+ */
+export function playDioramaHitEffect(spec) {
+    if (!isDioramaOpen() || !spec?.token) return false;
+    const token = spec.token;
+    const tokenId = String(token.document?.id ?? token.id ?? "");
+    if (!tokenId) return false;
+
+    const attacker = spec.attackerToken;
+    const attackerId = String(attacker?.document?.id ?? attacker?.id ?? "");
+    const source = String(spec.source ?? "extra");
+    if (
+        getDioramaSetting("dioramaActionSprites")
+        && attacker
+        && !attacker.destroyed
+        && attackerId
+        && attackerId !== tokenId
+        && LINKED_DIRECT_DAMAGE_SOURCES.has(source)
+    ) {
+        const attackerCfg = resolveActionSpritesForDoc(attacker.document ?? attacker);
+        if (attackerCfg.attackOnDamage) {
+            const now = performance.now();
+            const existing = linkedAttackSessions.get(attackerId);
+            if (existing && !existing.cancelled && now - existing.startedAt <= LINKED_ATTACK_WINDOW_MS) {
+                if (spec.photosafe || existing.flushed || now >= existing.impactAt) {
+                    return playDioramaHitEffectNow(spec);
+                }
+                existing.pendingHits.push(spec);
+                return true;
+            }
+
+            const session = {
+                attackerId,
+                startedAt: now,
+                impactAt: now,
+                isVideo: false,
+                timerId: 0,
+                pendingHits: [],
+                flushed: false,
+                cancelled: false
+            };
+            const attackResult = triggerDioramaAction({
+                view: getDioramaView(),
+                token: attacker,
+                targetTokens: [token],
+                slot: "attack",
+                photosafe: Boolean(spec.photosafe),
+                enabled: true,
+                allowDefaultLunge: getDioramaSetting("dioramaDefaultAttackLunge"),
+                now,
+                onDurationChange: nextDurationMs => {
+                    if (session.flushed || session.cancelled) return;
+                    const curNow = performance.now();
+                    const nextDelay = computeLinkedAttackImpactDelayMs(nextDurationMs, { isVideo: session.isVideo });
+                    session.impactAt = session.startedAt + nextDelay;
+                    scheduleLinkedAttackSession(session, session.impactAt - curNow);
+                },
+                onFinish: reason => {
+                    if (session.flushed || session.cancelled) return;
+                    if (reason === "stopped" || reason === "cancelled" || reason === "disposed") {
+                        session.cancelled = true;
+                        if (session.timerId) {
+                            globalThis.clearTimeout?.(session.timerId);
+                            session.timerId = 0;
+                        }
+                        session.pendingHits.length = 0;
+                        return;
+                    }
+                    flushLinkedAttackSession(session);
+                }
+            });
+
+            if (!attackResult.started) {
+                return playDioramaHitEffectNow(spec);
+            }
+
+            linkedAttackSessions.set(attackerId, session);
+            if (spec.photosafe) {
+                session.flushed = true;
+                return playDioramaHitEffectNow(spec);
+            }
+
+            session.isVideo = Boolean(attackResult.isVideo);
+            const impactDelayMs = computeLinkedAttackImpactDelayMs(attackResult.duration, { isVideo: session.isVideo });
+            session.impactAt = now + impactDelayMs;
+            session.pendingHits.push(spec);
+            scheduleLinkedAttackSession(session, impactDelayMs);
+            return true;
+        }
+    }
+
+    return playDioramaHitEffectNow(spec);
+}
+
+/** 立即停止并清理 2.5D 视图中的全部立牌受击动作、待触发的联动受击与 3D 斩痕特效。 */
 export function stopDioramaHitEffects() {
+    clearPendingLinkedHits();
     activeStandeeReactions.clear();
+    activeUltimateTargetHitStage = null;
     for (const fx of activeHitEffects) releaseHitCanvas(fx);
     activeHitEffects.length = 0;
 }
 
-/** 处理系统广播的 2.5D 战斗出招动作（攻击 / 运功）。 */
+/** 处理系统广播的 2.5D 战斗出招动作（攻击 / 运功）。若角色开启了攻击跟随伤害联动，则在出招阶段跳过攻击槽。 */
 export function handleDioramaActionEffect(spec) {
     if (!isDioramaOpen() || !spec?.token) return false;
     if (!getDioramaSetting("dioramaActionSprites")) return false;
+    const slot = spec.kind === "cast" ? "cast" : "attack";
+    if (slot === "attack" && areDioramaHitEffectsEnabled()) {
+        const cfg = resolveActionSpritesForDoc(spec.token.document ?? spec.token);
+        if (cfg.attackOnDamage) return false;
+    }
     const result = triggerDioramaAction({
         view: getDioramaView(),
         token: spec.token,
         targetTokens: spec.targetTokens,
-        slot: spec.kind === "cast" ? "cast" : "attack",
+        slot,
         moveName: spec.moveName,
         photosafe: Boolean(spec.photosafe),
         enabled: true,
@@ -3126,26 +3381,165 @@ export function handleDioramaActionEffect(spec) {
     return result.started;
 }
 
+const ULTIMATE_TARGET_HIT_TAG = "ultimate-target-hit";
+let activeUltimateTargetHitStage = null;
+
+function startUltimateTargetsHitState(view, casterToken, targets, { stage = null, durationMs, photosafe = false } = {}) {
+    if (!Array.isArray(targets) || targets.length === 0) return;
+    activeUltimateTargetHitStage = stage ?? null;
+    const now = performance.now();
+    const safeDur = Math.max(200, Math.round(Number(durationMs) || 1800));
+    const flashRgb = intToRgb01(0xE86A54);
+    const allowActionSprites = getDioramaSetting("dioramaActionSprites");
+    if (view) view._wakeAt = now;
+
+    for (const target of targets) {
+        if (!target || target.destroyed) continue;
+        const tokId = String(target.document?.id ?? target.id ?? "");
+        if (!tokId) continue;
+
+        let dirX = 1;
+        let dirZ = 0;
+        let hasWorldDir = false;
+        if (casterToken && target.center && casterToken.center) {
+            const vx = Number(target.center.x) - Number(casterToken.center.x);
+            const vz = Number(target.center.y) - Number(casterToken.center.y);
+            const len = Math.hypot(vx, vz);
+            if (len > 1e-4) {
+                dirX = vx / len;
+                dirZ = vz / len;
+                hasWorldDir = true;
+            }
+        }
+
+        activeStandeeReactions.set(tokId, {
+            token: target,
+            startedAt: now,
+            duration: safeDur,
+            dirX,
+            dirZ,
+            hasWorldDir,
+            ampCells: photosafe ? 0 : 0.21,
+            popCells: photosafe ? 0 : 0.06,
+            squashAmt: photosafe ? 0 : 0.11,
+            tiltAmt: photosafe ? 0 : 0.13,
+            flashRgb,
+            critical: false,
+            gentle: false,
+            photosafe: Boolean(photosafe),
+            sustained: true,
+            ultimateHit: true
+        });
+
+        if (allowActionSprites) {
+            triggerDioramaAction({
+                view,
+                token: target,
+                targetTokens: [],
+                slot: "hit",
+                photosafe: Boolean(photosafe),
+                enabled: true,
+                allowDefaultLunge: false,
+                durationOverrideMs: safeDur,
+                loopMedia: true,
+                tag: ULTIMATE_TARGET_HIT_TAG,
+                now
+            });
+        }
+    }
+}
+
+function extendUltimateTargetsHitState(nextDurationMs) {
+    const now = performance.now();
+    const safeDur = Math.max(200, Math.round(Number(nextDurationMs) || 1800));
+    for (const r of activeStandeeReactions.values()) {
+        if (r?.ultimateHit) {
+            r.duration = Math.max(safeDur, (now - r.startedAt) + safeDur);
+        }
+    }
+    extendTaggedDioramaActions(ULTIMATE_TARGET_HIT_TAG, safeDur, { now });
+}
+
+function stopUltimateTargetsHitState(ownerStage = null) {
+    if (ownerStage && activeUltimateTargetHitStage && activeUltimateTargetHitStage !== ownerStage) return;
+    for (const [id, r] of activeStandeeReactions) {
+        if (r?.ultimateHit) activeStandeeReactions.delete(id);
+    }
+    stopTaggedDioramaActions(ULTIMATE_TARGET_HIT_TAG, "stopped");
+    activeUltimateTargetHitStage = null;
+}
+
+let activeUltimateMapKey = null;
+let activeUltimateSceneId = null;
+
+function getDioramaViewSceneId(view) {
+    return String(view?.sceneId ?? globalThis.canvas?.scene?.id ?? "");
+}
+
+function getDioramaViewMapKey(view) {
+    if (!view) return "";
+    const historyKey = typeof view._historyKey === "string" ? view._historyKey : "";
+    const sceneId = getDioramaViewSceneId(view);
+    const levelId = String(globalThis.canvas?.level?.id ?? "");
+    return `${historyKey}::${sceneId}|${levelId}`;
+}
+
 export function cancelDioramaUltimateTakeovers({ restoreCamera = true } = {}) {
     ultimateTakeoverEpoch++;
+    activeUltimateMapKey = null;
+    activeUltimateSceneId = null;
+    stopUltimateTargetsHitState();
     stopUltimateStage({ restoreCamera });
+    stopUltimateTargetFx("cancelled");
     stopDioramaActionSlot("ultimate");
 }
 
-function getValidUltimateContext(token, expectedView = null) {
+function cancelUltimateOnMapChange(view) {
+    const sameScene = activeUltimateSceneId !== null && getDioramaViewSceneId(view) === activeUltimateSceneId;
+    cancelDioramaUltimateTakeovers({ restoreCamera: sameScene ? "if-unchanged" : false });
+}
+
+function getValidUltimateContext(token, expectedView = null, expectedMapKey = null) {
     if (!isDioramaOpen() || !getDioramaSetting("dioramaActionSprites")) return null;
     const view = getDioramaView();
     if (!view || (expectedView && view !== expectedView) || isRendererFlatOrUnavailable(view.renderer)) return null;
-    if (isTokenBlockedForAction(token, { renderer: view.renderer })) return null;
+    if (expectedMapKey !== null && getDioramaViewMapKey(view) !== expectedMapKey) return null;
+    const isGM = globalThis.game?.user?.isGM === true;
+    if ((token?.visible === false && !isGM) || isTokenBlockedForAction(token, { isGM, renderer: view.renderer })) return null;
     return view;
 }
 
 const ULTIMATE_PLAY_CONFIRM_TIMEOUT_MS = 1200;
+const ULTIMATE_ABORT_REASONS = new Set(["cancelled", "stopped", "disposed", "overridden", "error", "play-failed"]);
 
-function startDioramaUltimateTakeover(view, spec, reduced, epoch) {
+function startDioramaUltimateTakeover(view, spec, reduced, epoch, expectedMapKey = getDioramaViewMapKey(view)) {
     let stage = null;
     let finished = false;
     let settleWait = null;
+    const expectedSceneId = getDioramaViewSceneId(view);
+
+    const closeOwnStage = () => {
+        if (epoch === ultimateTakeoverEpoch) {
+            activeUltimateMapKey = null;
+            activeUltimateSceneId = null;
+        }
+        if (!stage) return;
+        const mapChanged = getDioramaViewMapKey(view) !== expectedMapKey;
+        const restoreCamera = !mapChanged
+            ? true
+            : (getDioramaViewSceneId(view) === expectedSceneId ? "if-unchanged" : false);
+        stopUltimateStage({ restoreCamera, stage });
+    };
+
+    const resolvedConfig = resolveActionSpritesForDoc(spec.token?.document ?? spec.token);
+    const targetFxCfg = resolvedConfig.ultimateTargetFx;
+    const validTargets = targetFxCfg.enabled && targetFxCfg.src
+        ? filterValidUltimateTargets(spec.token, spec.targetTokens, view.renderer)
+        : [];
+    if (validTargets.length > 0) {
+        warmUltimateTargetFxMedia(targetFxCfg);
+    }
+
     const result = triggerDioramaAction({
         view,
         token: spec.token,
@@ -3155,10 +3549,114 @@ function startDioramaUltimateTakeover(view, spec, reduced, epoch) {
         photosafe: reduced,
         enabled: true,
         allowDefaultLunge: false,
-        onFinish: () => {
+        onFinish: reason => {
             finished = true;
-            if (stage) stopUltimateStage({ restoreCamera: true, stage });
             settleWait?.(false);
+            if (!stage) return;
+
+            const canTransitionToTargetStage = !ULTIMATE_ABORT_REASONS.has(reason)
+                && validTargets.length > 0
+                && epoch === ultimateTakeoverEpoch
+                && getValidUltimateContext(spec.token, view, expectedMapKey);
+
+            if (canTransitionToTargetStage) {
+                const launchTargetStage = () => {
+                    if (epoch !== ultimateTakeoverEpoch || !getValidUltimateContext(spec.token, view, expectedMapKey)) {
+                        closeOwnStage();
+                        return;
+                    }
+                    const liveTargets = filterValidUltimateTargets(spec.token, validTargets, view.renderer);
+                    if (liveTargets.length > 0) {
+                        let fxEnded = false;
+                        let settleTargetPlay = null;
+                        const fxResult = startUltimateTargetFx({
+                            view,
+                            config: targetFxCfg,
+                            targetTokens: liveTargets,
+                            photosafe: reduced,
+                            onDurationChange: nextDurationMs => {
+                                if (fxEnded || !stage) return;
+                                extendUltimateTargetsHitState(nextDurationMs);
+                                extendUltimateStageDuration(stage, nextDurationMs);
+                            },
+                            onFinish: () => {
+                                fxEnded = true;
+                                settleTargetPlay?.(false);
+                                stopUltimateTargetsHitState(stage);
+                                closeOwnStage();
+                            }
+                        });
+                        if (fxResult.started) {
+                            const activateTargetStage = targets => {
+                                const durationMs = fxResult.getDuration?.() ?? fxResult.duration;
+                                startUltimateTargetsHitState(view, spec.token, targets, {
+                                    stage,
+                                    durationMs,
+                                    photosafe: reduced
+                                });
+                                focusUltimateStageOnTargets(stage, targets, {
+                                    durationMs,
+                                    fxSize: targetFxCfg.size,
+                                    fxMode: targetFxCfg.mode
+                                });
+                            };
+                            if (!fxResult.playPromise) {
+                                activateTargetStage(liveTargets);
+                                return;
+                            }
+                            extendUltimateStageDuration(stage, ULTIMATE_PLAY_CONFIRM_TIMEOUT_MS + 400);
+                            let playSettled = false;
+                            let playTimeout = 0;
+                            const finishPlayWait = ok => {
+                                if (playSettled) return;
+                                playSettled = true;
+                                settleTargetPlay = null;
+                                if (playTimeout) globalThis.clearTimeout?.(playTimeout);
+                                if (!ok || fxEnded || epoch !== ultimateTakeoverEpoch || !getValidUltimateContext(spec.token, view, expectedMapKey)) {
+                                    fxResult.cancel?.();
+                                    stopUltimateTargetsHitState(stage);
+                                    closeOwnStage();
+                                    return;
+                                }
+                                const confirmedTargets = filterValidUltimateTargets(spec.token, liveTargets, view.renderer);
+                                if (confirmedTargets.length === 0) {
+                                    fxResult.cancel?.();
+                                    stopUltimateTargetsHitState(stage);
+                                    closeOwnStage();
+                                    return;
+                                }
+                                activateTargetStage(confirmedTargets);
+                            };
+                            settleTargetPlay = finishPlayWait;
+                            playTimeout = globalThis.setTimeout?.(() => finishPlayWait(false), ULTIMATE_PLAY_CONFIRM_TIMEOUT_MS) ?? 0;
+                            fxResult.playPromise.then(played => finishPlayWait(Boolean(played)));
+                            return;
+                        }
+                    }
+                    closeOwnStage();
+                };
+
+                const readiness = ensureUltimateTargetFxMediaReady(targetFxCfg);
+                if (readiness === true) {
+                    launchTargetStage();
+                    return;
+                }
+                if (readiness === false) {
+                    closeOwnStage();
+                    return;
+                }
+                extendUltimateStageDuration(stage, 1600);
+                readiness.then(ok => {
+                    if (!ok) {
+                        closeOwnStage();
+                        return;
+                    }
+                    launchTargetStage();
+                });
+                return;
+            }
+
+            closeOwnStage();
         },
         onDurationChange: nextDurationMs => {
             if (stage) extendUltimateStageDuration(stage, nextDurationMs);
@@ -3166,13 +3664,22 @@ function startDioramaUltimateTakeover(view, spec, reduced, epoch) {
     });
     if (!result.started) return false;
 
+    const actionScale = resolvedConfig.slots.ultimate.scale;
+    const presetId = spec.preset?.id ?? spec.payload?.preset ?? "ink";
     const openStage = () => {
+        activeUltimateMapKey = expectedMapKey;
+        activeUltimateSceneId = expectedSceneId;
         stage = startUltimateStage(view, {
             token: spec.token,
             moveName: spec.moveName,
             durationMs: result.duration,
-            reduced
+            reduced,
+            actionScale,
+            presetId
         });
+        // 新绝招接管后立即结束上一场可能残留的阶段二目标特效与持续受击
+        stopUltimateTargetsHitState();
+        stopUltimateTargetFx("overridden");
         return true;
     };
 
@@ -3197,7 +3704,7 @@ function startDioramaUltimateTakeover(view, spec, reduced, epoch) {
 
         result.playPromise.then(played => {
             if (settled) return;
-            if (!played || finished || epoch !== ultimateTakeoverEpoch || !getValidUltimateContext(spec.token, view)) {
+            if (!played || finished || epoch !== ultimateTakeoverEpoch || !getValidUltimateContext(spec.token, view, expectedMapKey)) {
                 settle(false);
                 return;
             }
@@ -3223,19 +3730,20 @@ export function handleDioramaUltimateEffect(spec) {
     const readiness = ensureActionMediaReady(view, spec.token, "ultimate");
     if (readiness === false) return false;
 
+    const expectedMapKey = getDioramaViewMapKey(view);
     const epoch = ++ultimateTakeoverEpoch;
     if (readiness === true) {
-        return startDioramaUltimateTakeover(view, spec, reduced, epoch);
+        return startDioramaUltimateTakeover(view, spec, reduced, epoch, expectedMapKey);
     }
 
     return readiness.then(ok => {
         if (!ok || epoch !== ultimateTakeoverEpoch) return false;
-        const currentView = getValidUltimateContext(spec.token, view);
+        const currentView = getValidUltimateContext(spec.token, view, expectedMapKey);
         if (!currentView) return false;
         // 防止等待 A 素材首帧期间配置被改成 B 素材，导致未就绪的 B 顶替确认接管
         const currentSrc = resolveActionSlot(spec.token.document ?? spec.token, "ultimate").src;
         if (currentSrc !== expectedSrc) return false;
-        return startDioramaUltimateTakeover(currentView, spec, reduced, epoch);
+        return startDioramaUltimateTakeover(currentView, spec, reduced, epoch, expectedMapKey);
     });
 }
 
@@ -3395,7 +3903,11 @@ function buildInjected3DEffects(renderer, now) {
     if (!metrics || !(Number(renderer?.cols) > 0) || !(Number(renderer?.rows) > 0)) {
         return [];
     }
-    return buildDiorama3DHitEffects(renderer, metrics, now);
+    const hitFx = buildDiorama3DHitEffects(renderer, metrics, now);
+    const ultTargetFx = buildUltimateTarget3DEffects(renderer, metrics, now);
+    if (ultTargetFx.length === 0) return hitFx;
+    if (hitFx.length === 0) return ultTargetFx;
+    return [...hitFx, ...ultTargetFx];
 }
 
 function clamp(value, min, max) {

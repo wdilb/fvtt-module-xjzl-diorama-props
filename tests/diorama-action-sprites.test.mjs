@@ -14,7 +14,11 @@ import {
   ACTION_SHEET_GRID_MAX,
   ACTION_TIME_MAX,
   DEFAULT_SHEET_FPS,
+  DEFAULT_ULTIMATE_TARGET_FX_SIZE,
+  ULTIMATE_TARGET_FX_SIZE_MAX,
+  ULTIMATE_TARGET_FX_SIZE_MIN,
   applyActionSpritesToStandeeLayout,
+  buildUltimateTarget3DEffects,
   canOverrideAction,
   clampActionDuration,
   clampActionRate,
@@ -22,6 +26,7 @@ import {
   clampActionTime,
   clampSheetFps,
   clampSheetGrid,
+  clampUltimateTargetFxSize,
   computeActionStandeeSize,
   computeClipEndLeadSec,
   computeFacingFlip,
@@ -31,10 +36,16 @@ import {
   computeVideoClipTiming,
   computeVideoFallbackTimeoutMs,
   createDefaultIdlePlayback,
+  createDefaultUltimateTargetFx,
   createEmptyActionSprites,
+  ensureUltimateTargetFxMediaReady,
+  filterValidUltimateTargets,
   getActiveDioramaActionState,
+  getActiveUltimateTargetFxState,
   hasActiveDioramaActionSprites,
   hasActiveDioramaIdlePlayback,
+  hasActiveUltimateTargetFx,
+  hasCachedTargetFxMedia,
   hasCustomIdlePlayback,
   holdCustomIdleStandeeTokens,
   isRendererFlatOrUnavailable,
@@ -42,6 +53,7 @@ import {
   normalizeActionSlot,
   normalizeActionSprites,
   normalizeIdlePlayback,
+  normalizeUltimateTargetFx,
   pauseDioramaIdleVideos,
   resolveActionSlot,
   resolveActionSpritesForDoc,
@@ -53,12 +65,16 @@ import {
   sampleAttackLunge,
   sampleCastHoverOffset,
   shouldSkipLayoutEntry,
+  startUltimateTargetFx,
   stopDioramaActionSprites,
+  stopUltimateTargetFx,
+  syncRendererTokenFacing,
   triggerDioramaAction,
   warmSceneActionSprites
 } from "../scripts/diorama/diorama-action-sprites.mjs";
 import {
   cancelDioramaUltimateTakeovers,
+  computeLinkedAttackImpactDelayMs,
   handleDioramaActionEffect,
   handleDioramaUltimateEffect,
   installDioramaRendererFxPatch,
@@ -68,7 +84,12 @@ import {
 } from "../scripts/diorama/diorama-compat.mjs";
 import {
   canAdjustUltimateCamera,
+  computeUltimateCameraGoal,
+  computeUltimateTargetsCameraGoal,
+  extendUltimateStageDuration,
+  focusUltimateStageOnTargets,
   isUltimateStageActive,
+  resolveUltimateStageTheme,
   startUltimateStage,
   stopUltimateStage
 } from "../scripts/diorama/diorama-ultimate-stage.mjs";
@@ -107,10 +128,29 @@ const defaultSlot = () => ({
   fps: DEFAULT_SHEET_FPS
 });
 
+const defaultUltimateTargetFx = () => ({
+  enabled: false,
+  src: "",
+  mode: "upright",
+  size: DEFAULT_ULTIMATE_TARGET_FX_SIZE,
+  start: 0,
+  end: 0,
+  rate: 1,
+  duration: 0,
+  cols: 1,
+  rows: 1,
+  frames: 0,
+  fps: DEFAULT_SHEET_FPS,
+  blend: "normal",
+  additive: false
+});
+
 test("actionSprites Flag 规范化与边界兜底", () => {
   assert.deepEqual(createEmptyActionSprites(), {
     version: 1,
     idle: defaultIdle(),
+    attackOnDamage: false,
+    ultimateTargetFx: defaultUltimateTargetFx(),
     slots: {
       attack: defaultSlot(),
       cast: defaultSlot(),
@@ -125,7 +165,25 @@ test("actionSprites Flag 规范化与边界兜底", () => {
   assert.equal(clampActionScale(5), ACTION_SCALE_MAX);
   assert.equal(clampActionScale(1.356), 1.36);
 
+  assert.equal(clampUltimateTargetFxSize("abc"), DEFAULT_ULTIMATE_TARGET_FX_SIZE);
+  assert.equal(clampUltimateTargetFxSize(0), DEFAULT_ULTIMATE_TARGET_FX_SIZE);
+  assert.equal(clampUltimateTargetFxSize(0.2), ULTIMATE_TARGET_FX_SIZE_MIN);
+  assert.equal(clampUltimateTargetFxSize(99), ULTIMATE_TARGET_FX_SIZE_MAX);
+  assert.equal(clampUltimateTargetFxSize(3.256), 3.26);
+
   const normalized = normalizeActionSprites({
+    attackOnDamage: 1,
+    ultimateTargetFx: {
+      enabled: true,
+      src: "  modules/test/burst.png  ",
+      mode: "ground",
+      size: 12,
+      additive: false,
+      cols: 4,
+      rows: 2,
+      frames: 6,
+      fps: 18
+    },
     slots: {
       attack: { src: "  modules/test/atk.webm  ", scale: 1.5 },
       hit: { src: null, scale: -2 },
@@ -135,6 +193,19 @@ test("actionSprites Flag 规范化与边界兜底", () => {
   assert.deepEqual(normalized, {
     version: 1,
     idle: defaultIdle(),
+    attackOnDamage: true,
+    ultimateTargetFx: {
+      ...defaultUltimateTargetFx(),
+      enabled: true,
+      src: "modules/test/burst.png",
+      mode: "ground",
+      size: ULTIMATE_TARGET_FX_SIZE_MAX,
+      additive: false,
+      cols: 4,
+      rows: 2,
+      frames: 6,
+      fps: 18
+    },
     slots: {
       attack: { ...defaultSlot(), src: "modules/test/atk.webm", scale: 1.5 },
       cast: defaultSlot(),
@@ -142,6 +213,17 @@ test("actionSprites Flag 规范化与边界兜底", () => {
       ultimate: { ...defaultSlot(), src: "ult.png", scale: ACTION_SCALE_MAX }
     }
   });
+
+  // 非法 mode 兜底为 upright；旧存档仅有 additive: true 而无 blend 字段时回退 normal，显式传入 blend: "additive" 才启用加色
+  assert.equal(normalizeUltimateTargetFx({ mode: "invalid", src: "a.png" }).mode, "upright");
+  assert.equal(normalizeUltimateTargetFx({ src: "a.png" }).additive, false);
+  assert.equal(normalizeUltimateTargetFx({ src: "a.png" }).blend, "normal");
+  const legacyNoBlend = normalizeUltimateTargetFx({ src: "a.png", additive: true });
+  assert.equal(legacyNoBlend.blend, "normal");
+  assert.equal(legacyNoBlend.additive, false);
+  const explicitBlend = normalizeUltimateTargetFx({ src: "a.png", blend: "additive" });
+  assert.equal(explicitBlend.blend, "additive");
+  assert.equal(explicitBlend.additive, true);
 });
 
 test("spriteOwn 与原型 Token 继承解析，且不读取/写入 rutz 纹理字段", () => {
@@ -357,6 +439,22 @@ function withMockEnv(overrides, fn) {
   }
   try {
     return fn();
+  } finally {
+    for (const [k, v] of prev) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+}
+
+async function withMockEnvAsync(overrides, fn) {
+  const prev = new Map();
+  for (const [k, v] of Object.entries(overrides)) {
+    prev.set(k, Object.prototype.hasOwnProperty.call(globalThis, k) ? globalThis[k] : undefined);
+    globalThis[k] = v;
+  }
+  try {
+    return await fn();
   } finally {
     for (const [k, v] of prev) {
       if (v === undefined) delete globalThis[k];
@@ -4150,5 +4248,2825 @@ test("配置窗口将 2x1 雪碧图网格改为 1x1 并提交后，预览切回�
       if (v === undefined) delete globalThis[k];
       else globalThis[k] = v;
     }
+  }
+});
+
+test("出招与绝招面向目标时同步回写 Rutz _faces，播完待机保持新朝向且兼容 F 键翻转", () => {
+  const computeRutzFaceFor = (faces, t) => {
+    if (!t.facing) return t.flip ? -1 : 1;
+    const m = faces.get(String(t.id));
+    if (!m) return t.flip ? -1 : 1;
+    const turned = Boolean(t.flip) !== m.flipSeen ? -1 : 1;
+    return (m.face !== Math.sign(t.facing) ? -1 : 1) * turned;
+  };
+
+  try {
+    const faces = new Map([
+      ["c1", { x: 5, z: 5, face: -1, flipSeen: false, seen: 10 }]
+    ]);
+    const renderer = {
+      cam: { pitch: 34 },
+      flatTokens: false,
+      frameNo: 42,
+      _faces: faces
+    };
+    const view = { renderer, _wakeAt: 0 };
+    const caster = { id: "c1", center: { x: 500, y: 500 }, document: { id: "c1", flags: {} } };
+    const targetRight = { id: "t1", center: { x: 700, y: 500 }, document: { id: "t1" } };
+
+    // 1. 原本面向左（face=-1），向屏幕右侧目标出招
+    const res = triggerDioramaAction({
+      view,
+      token: caster,
+      targetTokens: [targetRight],
+      slot: "attack",
+      now: 1000
+    });
+    assert.equal(res.started, true);
+
+    const tokenData = { id: "c1", facing: 1, flip: false, x: 5, z: 5 };
+    const layout = [
+      {
+        t: tokenData,
+        base: [5, 1, 5],
+        ring: [5, 1, 5],
+        w: 1,
+        h: 1.5,
+        hDraw: 1.5,
+        fall: 0,
+        fallDir: 1,
+        flip: -1
+      }
+    ];
+    applyActionSpritesToStandeeLayout(renderer, layout, { right: [1, 0, 0] }, 1050);
+    assert.equal(layout[0].flip, 1);
+    assert.deepEqual(faces.get("c1"), { x: 5, z: 5, face: 1, flipSeen: false, seen: 42 });
+
+    // 动作过期后，按 Rutz _faceFor 语义计算下一帧待机朝向，仍应朝右（1）不弹回
+    assert.equal(computeRutzFaceFor(faces, tokenData), 1);
+    layout[0].flip = computeRutzFaceFor(faces, tokenData);
+    applyActionSpritesToStandeeLayout(renderer, layout, { right: [1, 0, 0] }, 2000);
+    assert.equal(layout[0].flip, 1);
+
+    // 2. 与 F 键手动翻转兼容：原本按过 F（t.flip=true），面向左侧目标出招后再按 F 仍能正常切换
+    const flippedToken = { id: "c2", facing: 1, flip: true, x: 3, z: 4 };
+    faces.set("c2", { x: 3, z: 4, face: 1, flipSeen: false, seen: 20 });
+    const caster2 = { id: "c2", center: { x: 300, y: 400 }, document: { id: "c2", flags: {} } };
+    const targetLeft = { id: "t2", center: { x: 100, y: 400 }, document: { id: "t2" } };
+    triggerDioramaAction({
+      view,
+      token: caster2,
+      targetTokens: [targetLeft],
+      slot: "attack",
+      now: 3000
+    });
+    const layout2 = [
+      {
+        t: flippedToken,
+        base: [3, 1, 4],
+        ring: [3, 1, 4],
+        w: 1,
+        h: 1.5,
+        hDraw: 1.5,
+        fall: 0,
+        fallDir: 1,
+        flip: 1
+      }
+    ];
+    applyActionSpritesToStandeeLayout(renderer, layout2, { right: [1, 0, 0] }, 3050);
+    assert.equal(layout2[0].flip, -1);
+    assert.equal(faces.get("c2").face, -1);
+    assert.equal(faces.get("c2").flipSeen, true);
+    assert.equal(computeRutzFaceFor(faces, flippedToken), -1);
+
+    // 动作结束后再按 F 将 flip 切回 false，应正常反转为朝右
+    flippedToken.flip = false;
+    assert.equal(computeRutzFaceFor(faces, flippedToken), 1);
+
+    // 3. 安全边界与降级：无方向立牌、正前后目标、残影、缺失 _faces 均安全跳过
+    const noFacingToken = { id: "c3", facing: 0, flip: false, x: 1, z: 1 };
+    faces.set("c3", { x: 1, z: 1, face: -1, flipSeen: false, seen: 5 });
+    const caster3 = { id: "c3", center: { x: 100, y: 100 }, document: { id: "c3", flags: {} } };
+    triggerDioramaAction({
+      view,
+      token: caster3,
+      targetTokens: [targetRight],
+      slot: "attack",
+      now: 4000
+    });
+    const layout3 = [
+      {
+        t: noFacingToken,
+        base: [1, 1, 1],
+        ring: [1, 1, 1],
+        w: 1,
+        h: 1.5,
+        hDraw: 1.5,
+        fall: 0,
+        fallDir: 1,
+        flip: -1
+      }
+    ];
+    applyActionSpritesToStandeeLayout(renderer, layout3, { right: [1, 0, 0] }, 4050);
+    assert.equal(layout3[0].flip, -1);
+    assert.equal(faces.get("c3").face, -1);
+
+    // 目标几乎正对镜头前后（|dotRight| <= 0.05）时不改写 _faces
+    const frontTarget = { id: "t3", center: { x: 500, y: 800 }, document: { id: "t3" } };
+    triggerDioramaAction({
+      view,
+      token: caster,
+      targetTokens: [frontTarget],
+      slot: "attack",
+      now: 5000
+    });
+    faces.get("c1").face = -1;
+    applyActionSpritesToStandeeLayout(renderer, layout, { right: [1, 0, 0] }, 5050);
+    assert.equal(faces.get("c1").face, -1);
+
+    // 未曾创建条目时可由 x/z 初始化；残影与缺失 _faces 返回 false 且不抛错
+    assert.equal(syncRendererTokenFacing(renderer, { id: "c4", facing: -1, flip: false, x: 8, z: 9 }, 1), true);
+    assert.deepEqual(faces.get("c4"), { x: 8, z: 9, face: 1, flipSeen: false, seen: 42 });
+    assert.equal(syncRendererTokenFacing(renderer, { id: "c4#ghost", facing: 1, flip: false, x: 8, z: 9 }, 1), false);
+    assert.equal(syncRendererTokenFacing(renderer, { id: "c4#start", facing: 1, flip: false, x: 8, z: 9 }, 1), false);
+    assert.equal(syncRendererTokenFacing({}, tokenData, 1), false);
+  } finally {
+    stopDioramaActionSprites({ disposePool: true });
+  }
+});
+
+test("绝招特写镜头居中补偿、低机位拉近与完整还原", () => {
+  const pitchRad = (34 * Math.PI) / 180;
+  const stretch = 1 / Math.cos(pitchRad);
+  const standeeH = 1.8;
+  const entry = {
+    t: { id: "tok-cinematic" },
+    base: [20, 2.5, 24],
+    h: standeeH * stretch,
+    hDraw: standeeH * stretch,
+    w: 1.2
+  };
+  const renderer = {
+    maxH: 4,
+    cam: { pitch: 34, yaw: 45, zoom: 8 },
+    camTarget: { x: 10, z: 12, zoom: 8, pitch: 34, yaw: 45 },
+    camLock: null,
+    topDown: false,
+    flatTokens: false,
+    version: 1,
+    standeeStretch: () => stretch,
+    _clampTarget() {},
+    _layoutOf: id => id === "tok-cinematic" ? entry : null
+  };
+  const view = {
+    renderer,
+    _wakeAt: 0,
+    root: { querySelectorAll: () => [], appendChild() {} },
+    canvas: { clientWidth: 1600, clientHeight: 900, addEventListener() {}, removeEventListener() {} }
+  };
+  const token = { id: "tok-cinematic", name: "令狐冲", document: { id: "tok-cinematic" } };
+
+  try {
+    assert.equal(resolveUltimateStageTheme("ink").id, "ink");
+    assert.equal(resolveUltimateStageTheme("stars").id, "stars");
+    assert.equal(resolveUltimateStageTheme("sakura").id, "sakura");
+    assert.equal(resolveUltimateStageTheme("thunder").id, "thunder");
+    assert.equal(resolveUltimateStageTheme("qi").id, "stars");
+    assert.equal(resolveUltimateStageTheme("unknown").id, "ink");
+
+    const goalNormal = computeUltimateCameraGoal(view, token, { actionScale: 1 });
+    const goalLarge = computeUltimateCameraGoal(view, token, { actionScale: 1.8 });
+    assert.equal(goalNormal.pitch, 20);
+    assert.equal(goalNormal.yaw, 57);
+    assert.ok(goalNormal.zoom < 2.5, "特写 zoom 应拉近到小于 2.5");
+    assert.ok(goalLarge.zoom > goalNormal.zoom, "大缩放绝招槽应适当留出更宽画幅");
+
+    // 按 Rutz _camera() 的正交投影基底验证角色胸口在屏幕中心（right/up 分量均为 0）
+    const pRad = (goalNormal.pitch * Math.PI) / 180;
+    const yRad = (goalNormal.yaw * Math.PI) / 180;
+    const right = [Math.cos(yRad), 0, -Math.sin(yRad)];
+    const up = [-Math.sin(pRad) * Math.sin(yRad), Math.cos(pRad), -Math.sin(pRad) * Math.cos(yRad)];
+    const focusP = [entry.base[0], entry.base[1] + standeeH * 0.48, entry.base[2]];
+    const targetP = [goalNormal.x, renderer.maxH * 0.35, goalNormal.z];
+    const diff = [focusP[0] - targetP[0], focusP[1] - targetP[1], focusP[2] - targetP[2]];
+    const dotRight = diff[0] * right[0] + diff[1] * right[1] + diff[2] * right[2];
+    const dotUp = diff[0] * up[0] + diff[1] * up[1] + diff[2] * up[2];
+    assert.ok(Math.abs(dotRight) < 1e-6);
+    assert.ok(Math.abs(dotUp) < 1e-6);
+
+    startUltimateStage(view, { token, moveName: "独孤九剑", durationMs: 1200, actionScale: 1.1 });
+    assert.equal(renderer.camTarget.pitch, 20);
+    assert.equal(renderer.camTarget.yaw, 57);
+    assert.ok(renderer.camTarget.zoom < 2.5);
+    assert.ok(Math.abs(renderer.camTarget.x - entry.base[0]) > 0.01);
+    assert.ok(Math.abs(renderer.camTarget.x - goalNormal.x) < 1e-6);
+
+    stopUltimateStage({ restoreCamera: true });
+    assert.equal(renderer.camTarget.x, 10);
+    assert.equal(renderer.camTarget.z, 12);
+    assert.equal(renderer.camTarget.zoom, 8);
+    assert.equal(renderer.camTarget.pitch, 34);
+    assert.equal(renderer.camTarget.yaw, 45);
+  } finally {
+    stopUltimateStage({ restoreCamera: false });
+  }
+});
+
+test("绝招电影舞台 DOM（SVG LUT 调色、四主题粒子、宽银幕瞬闪与黑边）及减弱动效/强清生命周期", () => {
+  let ctxDrawCalls = 0;
+  let gradientCalls = 0;
+  let bezierCalls = 0;
+  let quadCalls = 0;
+  const makeFakeCtx = () => ({
+    clearRect() {},
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    beginPath() {},
+    closePath() {},
+    arc() {},
+    ellipse() {},
+    moveTo() {},
+    lineTo() {},
+    bezierCurveTo() { bezierCalls++; },
+    quadraticCurveTo() { quadCalls++; },
+    createLinearGradient() {
+      gradientCalls++;
+      return { addColorStop() {} };
+    },
+    createRadialGradient() {
+      gradientCalls++;
+      return { addColorStop() {} };
+    },
+    stroke() { ctxDrawCalls++; },
+    fill() { ctxDrawCalls++; },
+    setTransform() {}
+  });
+
+  class StageEl {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.className = "";
+      this.children = [];
+      this.parent = null;
+      this.attributes = new Map();
+      this.textContent = "";
+      this.width = 0;
+      this.height = 0;
+      const styles = new Map();
+      this.style = {
+        setProperty(k, v) { styles.set(k, String(v)); },
+        getPropertyValue(k) { return styles.get(k) ?? ""; }
+      };
+      const self = this;
+      this.classList = {
+        _set() {
+          return new Set(self.className.split(/\s+/).filter(Boolean));
+        },
+        add(...names) {
+          const s = this._set();
+          for (const n of names) if (n) s.add(n);
+          self.className = [...s].join(" ");
+        },
+        remove(...names) {
+          const s = this._set();
+          for (const n of names) s.delete(n);
+          self.className = [...s].join(" ");
+        },
+        contains(name) {
+          return this._set().has(name);
+        }
+      };
+    }
+    get isConnected() {
+      return Boolean(this.parent);
+    }
+    getContext(kind) {
+      return this.tagName === "CANVAS" && kind === "2d" ? makeFakeCtx() : null;
+    }
+    setAttribute(k, v) {
+      const val = String(v);
+      this.attributes.set(k, val);
+      if (k === "class") this.className = val;
+    }
+    getAttribute(k) {
+      return this.attributes.get(k) ?? null;
+    }
+    removeAttribute(k) {
+      this.attributes.delete(k);
+    }
+    append(...nodes) {
+      for (const n of nodes) {
+        n.parent = this;
+        this.children.push(n);
+      }
+    }
+    appendChild(n) { this.append(n); return n; }
+    remove() {
+      if (!this.parent) return;
+      const idx = this.parent.children.indexOf(this);
+      if (idx >= 0) this.parent.children.splice(idx, 1);
+      this.parent = null;
+    }
+    querySelectorAll(selector) {
+      const classes = selector.split(",").map(s => s.trim().replace(/^\./, "")).filter(Boolean);
+      const out = [];
+      const walk = node => {
+        for (const child of node.children) {
+          if (classes.some(cls => child.classList.contains(cls))) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  let rafSeq = 0;
+  const rafQueue = new Map();
+  const cancelledRafs = [];
+  const flushOneRafFrame = now => {
+    const entries = [...rafQueue.entries()];
+    rafQueue.clear();
+    for (const [, cb] of entries) cb(now);
+  };
+
+  const prev = {
+    document: globalThis.document,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame
+  };
+  globalThis.document = {
+    createElement: tag => new StageEl(tag),
+    createElementNS: (_ns, tag) => new StageEl(tag)
+  };
+  globalThis.requestAnimationFrame = cb => {
+    const id = ++rafSeq;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = id => {
+    cancelledRafs.push(id);
+    rafQueue.delete(id);
+  };
+
+  const root = new StageEl("div");
+  const renderer = {
+    cam: { pitch: 34, yaw: 45, zoom: 8 },
+    camTarget: { x: 10, z: 12, zoom: 8, pitch: 34, yaw: 45 },
+    camLock: null,
+    topDown: false,
+    flatTokens: false,
+    version: 1,
+    _clampTarget() {},
+    _layout: []
+  };
+  const view = {
+    renderer,
+    root,
+    canvas: { clientWidth: 1280, clientHeight: 720, addEventListener() {}, removeEventListener() {} },
+    _wakeAt: 0
+  };
+  const token = { id: "tok-dom", name: "东方不败", document: { id: "tok-dom" } };
+
+  try {
+    // 1. 依次验证四套主题预设（ink / stars / sakura / thunder）的 SVG LUT、样式变量与分层绘制
+    for (const presetId of ["ink", "stars", "sakura", "thunder"]) {
+      ctxDrawCalls = 0;
+      gradientCalls = 0;
+      bezierCalls = 0;
+      quadCalls = 0;
+      startUltimateStage(view, { token, moveName: "葵花宝典", durationMs: 1200, reduced: false, presetId });
+      assert.equal(root.classList.contains("xjzl-diorama-ult-cinematic"), true);
+      const gradeId = root.getAttribute("data-xjzl-ult-grade");
+      assert.ok(gradeId && gradeId.startsWith("xjzl-ult-grade-"));
+      assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-svg").length, 1);
+      assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-style").length, 1);
+
+      const stageNodes = root.querySelectorAll(".xjzl-diorama-ult-stage");
+      assert.equal(stageNodes.length, 1);
+      const stageEl = stageNodes[0];
+      assert.equal(stageEl.getAttribute("data-xjzl-ult-preset"), presetId);
+      assert.ok(stageEl.style.getPropertyValue("--xjzl-ult-accent"));
+      assert.ok(stageEl.style.getPropertyValue("--xjzl-ult-accent-rgb"));
+      assert.equal(stageEl.querySelectorAll(".xjzl-diorama-ult-vignette").length, 1);
+      assert.equal(stageEl.querySelectorAll(".xjzl-diorama-ult-fx").length, 1);
+      assert.equal(stageEl.querySelectorAll(".xjzl-diorama-ult-flash").length, 1);
+      assert.equal(stageEl.querySelectorAll(".xjzl-diorama-ult-bar--top").length, 1);
+      const bottomBars = stageEl.querySelectorAll(".xjzl-diorama-ult-bar--bottom");
+      assert.equal(bottomBars.length, 1);
+      assert.equal(bottomBars[0].querySelectorAll(".xjzl-diorama-ult-banner").length, 1);
+
+      // 冲刷两帧 RAF（含起手光刀耀斑与中景主题粒子）
+      const t0 = performance.now();
+      flushOneRafFrame(t0 + 90);
+      assert.equal(stageEl.classList.contains("xjzl-diorama-ult-stage--visible"), true);
+      flushOneRafFrame(t0 + 520);
+      assert.ok(ctxDrawCalls > 0, `${presetId} 应触发氛围粒子画布绘制`);
+      assert.ok(gradientCalls > 0, `${presetId} 应创建渐变光刀/拖尾`);
+      if (presetId === "sakura") assert.ok(bezierCalls > 0, "sakura 主题应绘制花瓣贝塞尔曲线");
+      if (presetId === "ink") assert.ok(quadCalls > 0, "ink 主题应绘制水墨飞白弧线");
+      assert.ok(rafQueue.size > 0, "粒子动画循环应在运行中");
+
+      // 强制清理：同步取消粒子 RAF、移除 SVG LUT、撤销滤镜 class 与属性并移除舞台 DOM
+      stopUltimateStage({ restoreCamera: false });
+      assert.equal(rafQueue.size, 0, "强清后不应残留粒子 RAF");
+      assert.ok(cancelledRafs.length > 0);
+      assert.equal(root.classList.contains("xjzl-diorama-ult-cinematic"), false);
+      assert.equal(root.getAttribute("data-xjzl-ult-grade"), null);
+      assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-svg").length, 0);
+      assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-style").length, 0);
+      assert.equal(root.querySelectorAll(".xjzl-diorama-ult-stage").length, 0);
+    }
+
+    // 2. 光敏/减弱动效模式：不挂载 SVG LUT、粒子/瞬闪，不启动粒子 RAF，不加滤镜、不动相机，且带 reduced 类名
+    ctxDrawCalls = 0;
+    rafQueue.clear();
+    renderer.camTarget.zoom = 8;
+    startUltimateStage(view, { token, moveName: "绣花针", durationMs: 1200, reduced: true, presetId: "thunder" });
+    assert.equal(root.classList.contains("xjzl-diorama-ult-cinematic"), false);
+    assert.equal(root.getAttribute("data-xjzl-ult-grade"), null);
+    assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-svg").length, 0);
+    assert.equal(renderer.camTarget.zoom, 8);
+    const reducedStage = root.querySelectorAll(".xjzl-diorama-ult-stage")[0];
+    assert.equal(reducedStage.classList.contains("xjzl-diorama-ult-stage--reduced"), true);
+    assert.equal(reducedStage.querySelectorAll(".xjzl-diorama-ult-fx").length, 0);
+    assert.equal(reducedStage.querySelectorAll(".xjzl-diorama-ult-flash").length, 0);
+    flushOneRafFrame(performance.now() + 80);
+    assert.equal(ctxDrawCalls, 0);
+    assert.equal(rafQueue.size, 0);
+
+    stopUltimateStage({ restoreCamera: true });
+    assert.equal(root.querySelectorAll(".xjzl-diorama-ult-stage").length, 0);
+  } finally {
+    stopUltimateStage({ restoreCamera: false });
+    globalThis.document = prev.document;
+    globalThis.requestAnimationFrame = prev.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = prev.cancelAnimationFrame;
+  }
+});
+
+test("attackOnDamage 开关：出招跳过攻击槽，直接伤害时 450ms AOE 防抖并错峰 180ms 触发受击（含 DOT/光敏/清理）", () => {
+  const scheduled = new Map();
+  let nextTimerId = 1;
+  let nowMs = 1000;
+  const origPerfNow = performance.now;
+  const view = {
+    sceneId: "scene-linked",
+    _historyKey: "scene-linked|",
+    paused: false,
+    _wakeAt: 0,
+    renderer: {
+      cam: { pitch: 35, yaw: 0, right: [1, 0, 0] },
+      camTarget: { x: 10, z: 10, zoom: 8, pitch: 35, yaw: 0 },
+      flatTokens: false,
+      version: 1
+    }
+  };
+  const makeTok = (id, x, attackOnDamage = false) => ({
+    id,
+    center: { x, y: 400 },
+    visible: true,
+    renderable: true,
+    document: {
+      id,
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            attackOnDamage,
+            slots: {
+              attack: { src: attackOnDamage ? `${id}-atk.png` : "", scale: 1 },
+              cast: { src: `${id}-cast.png`, scale: 1 },
+              hit: { src: `${id}-hit.png`, scale: 1 }
+            }
+          }
+        }
+      }
+    }
+  });
+  const attacker = makeTok("tok-atk", 300, true);
+  const foe1 = makeTok("tok-foe1", 500, false);
+  const foe2 = makeTok("tok-foe2", 600, false);
+  const settingsMap = new Map([
+    [`${MODULE_ID}.dioramaActionSprites`, {}],
+    [`${MODULE_ID}.dioramaDefaultAttackLunge`, {}],
+    [`${MODULE_ID}.dioramaHitEffects`, {}]
+  ]);
+  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+
+  performance.now = () => nowMs;
+  try {
+    withMockEnv({
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, { fn, delay, runAt: nowMs + delay });
+        return id;
+      },
+      clearTimeout: id => {
+        scheduled.delete(id);
+      },
+      canvas: { ready: true, scene: { id: "scene-linked" }, dimensions: { size: 100, sceneX: 0, sceneY: 0 } },
+      game: {
+        user: { isGM: true },
+        modules: new Map([["rutz-diorama", rutzMod]]),
+        settings: {
+          settings: settingsMap,
+          get: () => true
+        }
+      }
+    }, () => {
+      try {
+        // 1. 开启 attackOnDamage 后，出招阶段跳过 attack，但 cast 仍正常触发
+        assert.equal(handleDioramaActionEffect({ token: attacker, targetTokens: [foe1], kind: "attack" }), false);
+        assert.equal(getActiveDioramaActionState("tok-atk"), null);
+        assert.equal(handleDioramaActionEffect({ token: attacker, targetTokens: [foe1], kind: "cast" }), true);
+        assert.equal(getActiveDioramaActionState("tok-atk")?.slot, "cast");
+        stopDioramaActionSprites();
+
+        // 1.5 校验命中后半段延迟计算公式：默认静图 520ms -> 354ms（~68%），视频扣除 250ms 冗余后再取 68% 并封顶 2600ms
+        assert.equal(computeLinkedAttackImpactDelayMs(520, { isVideo: false }), 354);
+        assert.equal(computeLinkedAttackImpactDelayMs(1250, { isVideo: true }), 680);
+        assert.equal(computeLinkedAttackImpactDelayMs(8000, { isVideo: true }), 2600);
+
+        const countImpactTimers = () => [...scheduled.values()].filter(e => e.delay === 354).length;
+
+        // 2. 应用直接伤害（source="move"）时，先播攻击；前 300ms 内目标尚不进入受击，直到攻击后半段（354ms）才触发受击；450ms 内 AOE 二号目标齐发受击且不重启攻击
+        assert.equal(playDioramaHitEffect({ token: foe1, attackerToken: attacker, source: "move", photosafe: false }), true);
+        const firstAtkState = getActiveDioramaActionState("tok-atk");
+        assert.equal(firstAtkState?.slot, "attack");
+        assert.equal(getActiveDioramaActionState("tok-foe1"), null);
+        assert.equal(countImpactTimers(), 1);
+
+        nowMs = 1180; // 原先 180ms 仍处于挥砍前半段，目标不应提前受击
+        for (const [id, entry] of [...scheduled]) {
+          if (entry.runAt <= nowMs) {
+            scheduled.delete(id);
+            entry.fn();
+          }
+        }
+        assert.equal(getActiveDioramaActionState("tok-foe1"), null);
+
+        nowMs = 1220; // 在 450ms AOE 窗内（距 1000 仅 220ms）接入第二名目标，复用首次挥砍的同一命中时刻
+        assert.equal(playDioramaHitEffect({ token: foe2, attackerToken: attacker, source: "move", photosafe: false }), true);
+        assert.equal(getActiveDioramaActionState("tok-atk")?.actionId, firstAtkState.actionId);
+        assert.equal(countImpactTimers(), 1);
+
+        // 推进至 1354ms 后两位目标同时于攻击后半段触发受击
+        nowMs = 1360;
+        for (const [id, entry] of [...scheduled]) {
+          if (entry.runAt <= nowMs) {
+            scheduled.delete(id);
+            entry.fn();
+          }
+        }
+        assert.equal(getActiveDioramaActionState("tok-foe1")?.slot, "hit");
+        assert.equal(getActiveDioramaActionState("tok-foe2")?.slot, "hit");
+
+        // 2.5 若攻击动作在命中时刻前正常结束，待触发受击立即衔接而不再等待剩余定时器
+        stopDioramaActionSprites();
+        stopDioramaHitEffects();
+        nowMs = 1600;
+        assert.equal(playDioramaHitEffect({ token: foe1, attackerToken: attacker, source: "move", photosafe: false }), true);
+        assert.equal(getActiveDioramaActionState("tok-foe1"), null);
+        stopDioramaActionSprites();
+        assert.equal(getActiveDioramaActionState("tok-foe1"), null);
+
+        // 重新测试通过正常 finish 提前收尾时立即衔接（非 stopDioramaActionSprites("stopped")）
+        stopDioramaHitEffects();
+        nowMs = 2100;
+        const fastAttacker = makeTok("tok-atk-fast", 300, true);
+        fastAttacker.document.flags[MODULE_ID].actionSprites.slots.attack = { src: "fast.png", scale: 1, duration: 500 };
+        assert.equal(playDioramaHitEffect({ token: foe1, attackerToken: fastAttacker, source: "move", photosafe: false }), true);
+        const fastState = getActiveDioramaActionState("tok-atk-fast");
+        assert.equal(getActiveDioramaActionState("tok-foe1"), null);
+        // 模拟在 250ms（命中点 340ms 前）攻击视频自然播完回调 onFinish("ended")
+        nowMs = 2350;
+        fastState.onFinish?.("ended");
+        assert.equal(getActiveDioramaActionState("tok-foe1")?.slot, "hit");
+
+        // 3. 持续伤害 source="dot" 不回溯触发攻击动作，直接立即受击
+        stopDioramaActionSprites();
+        stopDioramaHitEffects();
+        nowMs = 3000;
+        assert.equal(playDioramaHitEffect({ token: foe1, attackerToken: attacker, source: "dot", photosafe: false }), true);
+        assert.equal(getActiveDioramaActionState("tok-atk"), null);
+        assert.equal(getActiveDioramaActionState("tok-foe1")?.slot, "hit");
+        assert.equal(countImpactTimers(), 0);
+
+        // 4. 光敏模式 photosafe=true 时零延迟同步触发受击，且不挂延迟定时器
+        stopDioramaActionSprites();
+        stopDioramaHitEffects();
+        nowMs = 3600;
+        assert.equal(playDioramaHitEffect({ token: foe1, attackerToken: attacker, source: "basic", photosafe: true }), true);
+        assert.equal(getActiveDioramaActionState("tok-atk")?.slot, "attack");
+        assert.equal(getActiveDioramaActionState("tok-foe1")?.slot, "hit");
+        assert.equal(countImpactTimers(), 0);
+
+        // 5. stopDioramaHitEffects() 取消未到期的延迟受击
+        stopDioramaActionSprites();
+        stopDioramaHitEffects();
+        nowMs = 4200;
+        playDioramaHitEffect({ token: foe1, attackerToken: attacker, source: "both", photosafe: false });
+        assert.equal(getActiveDioramaActionState("tok-foe1"), null);
+        assert.equal(countImpactTimers(), 1);
+        stopDioramaHitEffects();
+        assert.equal(countImpactTimers(), 0);
+
+        // 6. 攻击者当前被判定倒地而无法播放攻击/前冲时，目标直接立即受击，不白等延迟
+        stopDioramaActionSprites();
+        stopDioramaHitEffects();
+        nowMs = 5000;
+        const fallenAtk = makeTok("tok-atk-fallen", 300, true);
+        view.renderer._layout = [
+          { t: { id: "tok-atk-fallen", fallen: "dead" }, fall: 1 },
+          { t: { id: "tok-foe1" }, fall: 0 }
+        ];
+        assert.equal(playDioramaHitEffect({ token: foe1, attackerToken: fallenAtk, source: "move", photosafe: false }), true);
+        assert.equal(getActiveDioramaActionState("tok-foe1")?.slot, "hit");
+        assert.equal(countImpactTimers(), 0);
+      } finally {
+        stopDioramaHitEffects();
+        stopDioramaActionSprites({ disposePool: true });
+      }
+    });
+  } finally {
+    performance.now = origPerfNow;
+  }
+});
+
+test("绝招目标位 3D 特效（upright 偏航矫正 / ground / 雪碧图 / 光敏）与两段式完整切镜流程", () => {
+  const scheduled = new Map();
+  let nextTimerId = 1;
+  let nowMs = 5000;
+  const origPerfNow = performance.now;
+  const loadedImages = [];
+
+  class FakeImage {
+    constructor() {
+      this.naturalWidth = 256;
+      this.naturalHeight = 128;
+      this.onload = null;
+      this.onerror = null;
+      loadedImages.push(this);
+    }
+    set src(v) {
+      this._src = v;
+    }
+    get src() {
+      return this._src;
+    }
+  }
+
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = tag;
+      this.children = [];
+      this.attrs = new Map();
+      this.style = {
+        props: new Map(),
+        setProperty: (k, v) => this.style.props.set(k, v),
+        getPropertyValue: k => this.style.props.get(k) || ""
+      };
+      this.classList = {
+        set: new Set(),
+        add: (...c) => c.forEach(x => this.classList.set.add(x)),
+        remove: (...c) => c.forEach(x => this.classList.set.delete(x)),
+        contains: c => this.classList.set.has(c),
+        toggle: (c, f) => (f === undefined ? !this.classList.set.delete(c) && Boolean(this.classList.set.add(c)) : (f ? this.classList.set.add(c) : this.classList.set.delete(c)))
+      };
+    }
+    set className(v) {
+      this.classList.set = new Set(String(v || "").split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return [...this.classList.set].join(" ");
+    }
+    get isConnected() { return Boolean(this.parentElement); }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        n.parentElement = this;
+        this.children.push(n);
+      }
+    }
+    remove() {
+      if (this.parentElement?.children) {
+        this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      }
+      this.parentElement = null;
+    }
+    querySelectorAll(sel) {
+      const classes = sel.split(",").map(s => s.trim().replace(/^\./, ""));
+      const out = [];
+      const walk = n => {
+        for (const ch of n.children || []) {
+          if (classes.some(c => ch.classList?.contains?.(c))) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  const root = new FakeElement("div");
+  const injectedEffectsHistory = [];
+  const renderer = {
+    cols: 30,
+    rows: 30,
+    maxH: 3,
+    opts: { fxUprightScale: 0.8 },
+    cam: { pitch: 38, yaw: 12 },
+    camTarget: { x: 10, z: 12, zoom: 8, pitch: 38, yaw: 0 },
+    flatTokens: false,
+    version: 1,
+    _layout: [
+      { t: { id: "tok-caster", facing: 1 }, base: [6, 0, 8, 0], w: 1.2, h: 1.8, hDraw: 1.8 },
+      { t: { id: "tok-t1", facing: -1 }, base: [18, 0, 22, 0], w: 1.2, h: 1.8, hDraw: 1.8 },
+      { t: { id: "tok-t2", facing: -1 }, base: [24, 0, 26, 0], w: 1.2, h: 1.8, hDraw: 1.8 }
+    ],
+    _standeeLayout() {
+      return [
+        { t: { id: "tok-caster", facing: 1 }, base: [6, 0, 8, 0], ring: [6, 0, 8, 0], w: 1.2, h: 1.8, hDraw: 1.8, fall: 0 },
+        { t: { id: "tok-t1", facing: -1 }, base: [18, 0, 22, 0], ring: [18, 0, 22, 0], w: 1.2, h: 1.8, hDraw: 1.8, fall: 0 },
+        { t: { id: "tok-t2", facing: -1 }, base: [24, 0, 26, 0], ring: [24, 0, 26, 0], w: 1.2, h: 1.8, hDraw: 1.8, fall: 0 }
+      ];
+    },
+    _clampTarget() {},
+    fxTex: new Map(),
+    effects: [],
+    setEffects(list) {
+      this.effects = list;
+      injectedEffectsHistory.push(list);
+    },
+    _fxLayout(cam) {
+      const quads = this.effects.map((e, idx) => {
+        let rec = this.fxTex.get(e.source);
+        if (!rec) {
+          rec = { tex: `tex_${idx}` };
+          this.fxTex.set(e.source, rec);
+        }
+        return {
+          rec,
+          p0: [18, 0.9, 22],
+          ax: [4, 0, 0],
+          ay: [0, 0, 4],
+          depth: 10
+        };
+      });
+      return { decals: [], quads, lights: [], areas: [] };
+    },
+    needsFrame() { return false; }
+  };
+  const view = {
+    sceneId: "scene-ult-2stage",
+    _historyKey: "scene-ult-2stage|",
+    paused: false,
+    _wakeAt: 0,
+    root,
+    canvas: { clientWidth: 1280, clientHeight: 720, addEventListener() {}, removeEventListener() {} },
+    renderer
+  };
+
+  const caster = {
+    id: "tok-caster",
+    name: "无名剑客",
+    center: { x: 600, y: 800 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-caster",
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: {
+              ultimate: { src: "ult-caster.png", scale: 1.2, duration: 220 }
+            },
+            ultimateTargetFx: {
+              enabled: true,
+              src: "ult-target-burst.png",
+              mode: "upright",
+              size: 3.2,
+              duration: 500
+            }
+          }
+        }
+      }
+    }
+  };
+  const target1 = {
+    id: "tok-t1",
+    center: { x: 1800, y: 2200 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-t1",
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { hit: { src: "t1-hit.png", scale: 1 } }
+          }
+        }
+      }
+    }
+  };
+  const target2 = { id: "tok-t2", center: { x: 2400, y: 2600 }, visible: true, renderable: true, document: { id: "tok-t2" } };
+  const settingsMap = new Map([[`${MODULE_ID}.dioramaActionSprites`, {}]]);
+  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const flushDueTimers = targetTime => {
+    for (const [id, entry] of [...scheduled]) {
+      if (entry.runAt <= targetTime) {
+        scheduled.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  performance.now = () => nowMs;
+  try {
+    withMockEnv({
+      Image: FakeImage,
+      document: {
+        createElement: tag => new FakeElement(tag),
+        createElementNS: (_ns, tag) => new FakeElement(tag)
+      },
+      requestAnimationFrame: null,
+      cancelAnimationFrame: null,
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, { fn, delay, runAt: nowMs + delay });
+        return id;
+      },
+      clearTimeout: id => {
+        scheduled.delete(id);
+      },
+      canvas: {
+        ready: true,
+        scene: { id: "scene-ult-2stage" },
+        dimensions: { size: 100, sceneX: 0, sceneY: 0 },
+        tokens: { placeables: [caster, target1, target2] }
+      },
+      game: {
+        user: { isGM: true },
+        modules: new Map([["rutz-diorama", rutzMod]]),
+        settings: { settings: settingsMap, get: () => true }
+      }
+    }, () => {
+      try {
+        installDioramaRendererFxPatch(renderer);
+
+        // 1. 验证目标集合过滤器与单/多目标镜头聚焦
+        const filtered = filterValidUltimateTargets(caster, [caster, target1, target1, target2], renderer);
+        assert.deepEqual(filtered, [target1, target2]);
+
+        const singleGoal = computeUltimateTargetsCameraGoal(view, [target1], {
+          savedCamera: { x: 10, z: 12, zoom: 8, pitch: 38, yaw: 0 },
+          fxSize: 3.2,
+          fxMode: "upright"
+        });
+        const multiGoal = computeUltimateTargetsCameraGoal(view, [target1, target2], {
+          savedCamera: { x: 10, z: 12, zoom: 8, pitch: 38, yaw: 0 },
+          fxSize: 3.2,
+          fxMode: "ground"
+        });
+        assert.ok(singleGoal.yaw < 0 && singleGoal.zoom < 8);
+        assert.ok(multiGoal.zoom > singleGoal.zoom, "多目标镜头应适当拉远囊括全部受击目标");
+
+        // 2. 验证 upright/ground 与雪碧图、光敏关闭光源行为
+        const resGround = startUltimateTargetFx({
+          view,
+          config: { enabled: true, src: "rune-sheet.png", mode: "ground", size: 4, cols: 2, rows: 2, fps: 10, additive: false },
+          targetTokens: [target1],
+          photosafe: true,
+          now: nowMs
+        });
+        assert.equal(resGround.started, true);
+        assert.equal(hasActiveUltimateTargetFx(nowMs), true);
+        const sheetImg = loadedImages.at(-1);
+        sheetImg.naturalWidth = 256;
+        sheetImg.naturalHeight = 256;
+        sheetImg.onload?.();
+        const fx0 = buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs);
+        assert.equal(fx0.length, 1);
+        assert.equal(fx0[0].mode, "ground");
+        assert.equal(fx0[0].attach, false);
+        assert.equal(fx0[0].light, false);
+        assert.equal(fx0[0].additive, false);
+        assert.equal(fx0[0].xjzlFrontBoost, undefined, "贴地阵法模式不应附加竖立前置深度偏移");
+        assert.deepEqual(fx0[0].uv, computeSpriteSheetFrameUv(0, 2, 2, 256, 256));
+        const fx1 = buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs + 110);
+        assert.deepEqual(fx1[0].uv, computeSpriteSheetFrameUv(1, 2, 2, 256, 256));
+        stopUltimateTargetFx("stopped");
+
+        // 3. 完整两段式绝招演出：阶段一 -> 阶段二无闪烁接管 -> 结束恢复最初 savedCamera
+        assert.equal(handleDioramaUltimateEffect({
+          token: caster,
+          targetTokens: [caster, target1],
+          moveName: "万剑归宗"
+        }), true);
+        assert.equal(isUltimateStageActive(), true);
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        // 触发预热图片的 onload，模拟资源已缓冲完成
+        const burstImg = loadedImages.find(i => i.src === "ult-target-burst.png");
+        assert.ok(burstImg);
+        burstImg.naturalWidth = 256;
+        burstImg.naturalHeight = 256;
+        burstImg.onload?.();
+
+        const stage1Zoom = renderer.camTarget.zoom;
+        assert.ok(stage1Zoom < 8 && renderer.camTarget.yaw === 12);
+
+        // 推进至阶段一结束 -> 自动无缝转入阶段二切镜 + 3D 特效
+        nowMs += 240;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), true, "阶段二应无缝复用电影舞台，不中途退出");
+        assert.equal(hasActiveUltimateTargetFx(nowMs), true);
+        assert.ok(renderer.camTarget.yaw < 0, "阶段二应切换至目标反打航向角");
+        assert.ok(Math.abs(renderer.camTarget.x - 18) < 2 && Math.abs(renderer.camTarget.z - 22) < 2);
+
+        renderer.setEffects([]);
+        const latestInjected = injectedEffectsHistory.at(-1);
+        assert.equal(latestInjected.length, 1);
+        assert.equal(latestInjected[0].mode, "upright");
+        assert.equal(latestInjected[0].attach, true);
+        assert.equal(latestInjected[0].additive, false, "未勾选加色时默认应关闭加色混合，保持正常不透明显示");
+        assert.equal(latestInjected[0].light, true);
+        assert.ok(latestInjected[0].xjzlFrontBoost > 0, "竖立爆发模式应声明前置深度偏移以防被立牌头部与地面切穿");
+        // 验证 _fxLayout 补丁沿 +cam.back 前推竖立特效四边形，避免普通特效被一起误推
+        const normalPlainFx = { source: { plain: true }, p0: [0, 0], px: [1, 0], py: [0, 1] };
+        renderer.effects = [normalPlainFx, ...latestInjected];
+        const fxLayoutRes = renderer._fxLayout({ back: [0, 0.34, 0.94] });
+        assert.equal(fxLayoutRes.quads.length, 2);
+        const plainQuad = fxLayoutRes.quads[0];
+        const boostedQuad = fxLayoutRes.quads[1];
+        assert.equal(plainQuad.depth, 10);
+        assert.ok(boostedQuad.depth > 11 && boostedQuad.p0[2] > 22, "带前置偏移的绝招目标特效应向镜头方向拉前");
+        // 校验 upright 尺寸除以 fxUprightScale (0.8) 矫正：3.2 / 0.8 = 4
+        const axLen = Math.hypot(latestInjected[0].px[0] - latestInjected[0].p0[0], latestInjected[0].px[1] - latestInjected[0].p0[1]);
+        assert.ok(Math.abs(axLen - 4) < 0.01);
+
+        // 校验阶段二中目标持续处于受击动作与持续受击反应（击退震颤 + 闪光染色）
+        const targetHitAction = getActiveDioramaActionState("tok-t1");
+        assert.equal(targetHitAction?.slot, "hit");
+        assert.equal(targetHitAction?.loopMedia, true);
+        assert.equal(targetHitAction?.tag, "ultimate-target-hit");
+        nowMs += 180;
+        const midLayout = renderer._standeeLayout({ right: [1, 0, 0] });
+        const midTargetEntry = midLayout.find(L => L.t.id === "tok-t1");
+        assert.ok(midTargetEntry.base[0] !== 18 || midTargetEntry.base[2] !== 22, "阶段二中段目标应维持受击击退偏位震颤");
+        assert.ok(Array.isArray(midTargetEntry.t.tint) && (midTargetEntry.t.tint[0] > 1 || midTargetEntry.t.tint[1] !== 1), "阶段二中段目标应维持受击闪光染色");
+
+        // 推进至阶段二结束 -> 关闭舞台、停止目标持续受击状态并恢复阶段一开始前的最初镜头
+        nowMs += 360;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(hasActiveUltimateTargetFx(nowMs), false);
+        assert.equal(getActiveDioramaActionState("tok-t1"), null, "阶段二结束后目标持续受击动作应同步结束");
+        const endLayout = renderer._standeeLayout({ right: [1, 0, 0] });
+        const endTargetEntry = endLayout.find(L => L.t.id === "tok-t1");
+        assert.equal(endTargetEntry.base[0], 18);
+        assert.equal(endTargetEntry.t.tint, undefined);
+        assert.equal(renderer.camTarget.x, 10);
+        assert.equal(renderer.camTarget.z, 12);
+        assert.equal(renderer.camTarget.zoom, 8);
+        assert.equal(renderer.camTarget.pitch, 38);
+        assert.equal(renderer.camTarget.yaw, 0);
+
+        // 4. 阶段一途中强制取消时，不应继续触发阶段二，立即恢复原镜头
+        assert.equal(handleDioramaUltimateEffect({
+          token: caster,
+          targetTokens: [target1],
+          moveName: "中途打断"
+        }), true);
+        assert.equal(isUltimateStageActive(), true);
+        cancelDioramaUltimateTakeovers({ restoreCamera: true });
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        assert.equal(renderer.camTarget.x, 10);
+
+        // 5. 无有效目标时，阶段一结束直接收尾而不进入阶段二
+        assert.equal(handleDioramaUltimateEffect({
+          token: caster,
+          targetTokens: [caster],
+          moveName: "空挥收尾"
+        }), true);
+        nowMs += 240;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(getActiveUltimateTargetFxState(), null);
+      } finally {
+        restoreDioramaRendererFxPatch(renderer);
+        cancelDioramaUltimateTakeovers({ restoreCamera: false });
+        stopDioramaActionSprites({ disposePool: true });
+      }
+    });
+  } finally {
+    performance.now = origPerfNow;
+  }
+});
+
+test("配置窗口新控件交互与保存：attackOnDamage 与绝招目标位 3D 特效子卡编辑与持久化", async () => {
+  const tokenUpdates = [];
+  const doc = {
+    id: "tok-cfg-new",
+    name: "测试配置员",
+    documentName: "Token",
+    flags: {},
+    async update(data) {
+      tokenUpdates.push(data);
+      const next = data[`flags.${MODULE_ID}.actionSprites`];
+      if (next !== undefined) {
+        doc.flags[MODULE_ID] ??= {};
+        doc.flags[MODULE_ID].actionSprites = structuredClone(next);
+      }
+      // 模拟无 diff/自定义钩子场景返回 undefined，顺带校验 isActionSpritesStoredEqual
+      return undefined;
+    }
+  };
+
+  // 先直接验证仅开启 attackOnDamage 时 saveActionSpritesForMode 也会保留 slots 相关字段并判定一致
+  const directSaved = await saveActionSpritesForMode(
+    { placed: true, doc, canToken: true, baseActor: null, targetName: doc.name, targetKey: doc.id },
+    "token",
+    { ...createEmptyActionSprites(), attackOnDamage: true }
+  );
+  assert.equal(directSaved, true);
+  assert.equal(doc.flags[MODULE_ID].actionSprites.attackOnDamage, true);
+
+  doc.flags = {};
+  tokenUpdates.length = 0;
+
+  class MockElement {
+    constructor(attrs = {}, { tag = "div" } = {}) {
+      this.tagName = tag;
+      this.dataset = { ...attrs };
+      this.value = "";
+      this.checked = false;
+      this.textContent = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.children = [];
+      this.classList = {
+        set: new Set(),
+        add: c => this.classList.set.add(c),
+        remove: c => this.classList.set.delete(c),
+        toggle: (c, f) => (f === undefined ? !this.classList.set.delete(c) && Boolean(this.classList.set.add(c)) : (f ? this.classList.set.add(c) : this.classList.set.delete(c))),
+        contains: c => this.classList.set.has(c)
+      };
+      this.style = { setProperty() {} };
+    }
+    matches(sel) {
+      if (sel === "[data-opt-toggle]" && this.dataset.optToggle) return true;
+      if (sel === `[data-opt-toggle="${this.dataset.optToggle}"]`) return true;
+      if (sel === `[data-slot-card="${this.dataset.slotCard}"]`) return true;
+      if (sel === "[data-target-fx-src]" && this.dataset.targetFxSrc) return true;
+      if (sel === "[data-target-fx-mode]" && this.dataset.targetFxMode) return true;
+      if (sel === "[data-target-fx-size]" && this.dataset.targetFxSize) return true;
+      if (sel === "[data-target-fx-size-out]" && this.dataset.targetFxSizeOut) return true;
+      if (sel === "[data-target-fx-additive]" && this.dataset.targetFxAdditive) return true;
+      if (sel === `[data-slot-tag="${this.dataset.slotTag}"]`) return true;
+      if (sel === `[data-slot-summary="${this.dataset.slotSummary}"]`) return true;
+      if (sel === "[data-preview-scale-pill]" && this.dataset.previewScalePill) return true;
+      if (sel === "[data-preview-slot-name]" && this.dataset.previewSlotName) return true;
+      if (sel === "[data-dirty-hint]" && this.dataset.dirtyHint) return true;
+      if (sel === "[data-slot-card]" && this.dataset.slotCard) return true;
+      return false;
+    }
+    closest(sel) {
+      return this.matches(sel) ? this : null;
+    }
+    querySelector(sel) {
+      return this.children.find(c => c.matches(sel)) ?? null;
+    }
+    querySelectorAll(sel) {
+      return this.children.filter(c => c.matches(sel));
+    }
+  }
+
+  const root = new MockElement();
+  root.listeners = new Map();
+  root.addEventListener = (type, fn) => root.listeners.set(type, fn);
+  const atkToggleEl = new MockElement({ optToggle: "attackOnDamage" }, { tag: "input" });
+  const ultEnableEl = new MockElement({ optToggle: "ultimateTargetEnabled" }, { tag: "input" });
+  const subCardEl = new MockElement({ slotCard: "ultimateTarget" });
+  subCardEl.hidden = true;
+  const tfSrcEl = new MockElement({ targetFxSrc: "1" }, { tag: "input" });
+  const tfModeEl = new MockElement({ targetFxMode: "1" }, { tag: "select" });
+  const tfSizeEl = new MockElement({ targetFxSize: "1" }, { tag: "input" });
+  const tfSizeOutEl = new MockElement({ targetFxSizeOut: "1" }, { tag: "output" });
+  const tfAddEl = new MockElement({ targetFxAdditive: "1" }, { tag: "input" });
+  const tfTagEl = new MockElement({ slotTag: "ultimateTarget" }, { tag: "span" });
+  const tfSumEl = new MockElement({ slotSummary: "ultimateTarget" }, { tag: "span" });
+  const scalePillEl = new MockElement({ previewScalePill: "1" }, { tag: "span" });
+  const titleEl = new MockElement({ previewSlotName: "1" }, { tag: "span" });
+  const dirtyHintEl = new MockElement({ dirtyHint: "1" }, { tag: "span" });
+  const saveBtnEl = new MockElement({ act: "save" }, { tag: "button" });
+  saveBtnEl.matches = sel => sel === "[data-act]";
+  saveBtnEl.closest = sel => (sel === "[data-act]" ? saveBtnEl : null);
+  root.children.push(
+    atkToggleEl, ultEnableEl, subCardEl, tfSrcEl, tfModeEl, tfSizeEl, tfSizeOutEl,
+    tfAddEl, tfTagEl, tfSumEl, scalePillEl, titleEl, dirtyHintEl, saveBtnEl
+  );
+
+  class FakeAppV2 {
+    constructor(opts) {
+      this.options = opts;
+      this.element = root;
+    }
+    render() {}
+    async close() {}
+  }
+
+  let savedCallbackPayload = null;
+  await withMockEnvAsync({
+    foundry: { applications: { api: { ApplicationV2: FakeAppV2 } } },
+    ui: { notifications: { info() {}, error() {} } },
+    requestAnimationFrame: null,
+    cancelAnimationFrame: null,
+    game: {
+      i18n: { has: () => false, localize: k => k },
+      actors: new Map()
+    }
+  }, async () => {
+    const app = openActionSpriteConfigWindow({
+      context: { placed: true, doc, canToken: true, baseActor: null, targetName: doc.name, targetKey: doc.id },
+      initialMode: "token",
+      onSaved: (_mode, payload) => {
+        savedCallbackPayload = structuredClone(payload);
+      }
+    });
+    assert.ok(app);
+    const html = await app._renderHTML();
+    assert.match(html, /data-opt-toggle="attackOnDamage"/);
+    assert.match(html, /data-opt-toggle="ultimateTargetEnabled"/);
+    assert.match(html, /data-slot-card="ultimateTarget"/);
+    assert.match(html, /data-target-fx-mode="1"/);
+
+    app._onFirstRender();
+    const changeFn = root.listeners.get("change");
+    const inputFn = root.listeners.get("input");
+
+    atkToggleEl.checked = true;
+    changeFn({ target: atkToggleEl });
+
+    ultEnableEl.checked = true;
+    changeFn({ target: ultEnableEl });
+    assert.equal(subCardEl.hidden, false);
+    assert.equal(app.activeSlot, "ultimateTarget");
+
+    tfSrcEl.value = "modules/test/circle.png";
+    inputFn({ target: tfSrcEl });
+    tfModeEl.value = "ground";
+    changeFn({ target: tfModeEl });
+    tfSizeEl.value = "4.5";
+    inputFn({ target: tfSizeEl });
+    tfAddEl.checked = true;
+    changeFn({ target: tfAddEl });
+
+    assert.equal(tfSizeOutEl.textContent, "4.5格");
+    assert.match(scalePillEl.textContent, /4\.5/);
+    assert.match(tfSumEl.textContent, /贴地阵法/);
+
+    await app._handleSave();
+    assert.equal(tokenUpdates.length, 1);
+    const saved = readActionSpritesForMode({ placed: true, doc }, "token");
+    assert.equal(saved.attackOnDamage, true);
+    assert.equal(saved.ultimateTargetFx.enabled, true);
+    assert.equal(saved.ultimateTargetFx.src, "modules/test/circle.png");
+    assert.equal(saved.ultimateTargetFx.mode, "ground");
+    assert.equal(saved.ultimateTargetFx.size, 4.5);
+    assert.equal(saved.ultimateTargetFx.blend, "additive");
+    assert.equal(saved.ultimateTargetFx.additive, true);
+    assert.deepEqual(savedCallbackPayload, saved);
+  });
+});
+
+test("审阅回归：目标隐藏/离场停绘、关受击保留出招、素材未就绪等待、慢放长视频不提前回镜及旧缓存清理", async () => {
+  const scheduled = new Map();
+  let nextTimerId = 1;
+  let nowMs = 8000;
+  const origPerfNow = performance.now;
+  const createdImages = [];
+
+  class MockImg {
+    constructor() {
+      this.naturalWidth = 256;
+      this.naturalHeight = 256;
+      this.onload = null;
+      this.onerror = null;
+      createdImages.push(this);
+    }
+    set src(v) { this._src = v; }
+    get src() { return this._src; }
+  }
+
+  let hitEffectsSetting = false;
+  let isGMFlag = false;
+  const fakeGl = {
+    TEXTURE_2D: 1,
+    TEXTURE_WRAP_S: 2,
+    TEXTURE_WRAP_T: 3,
+    TEXTURE_MAG_FILTER: 4,
+    TEXTURE_MIN_FILTER: 5,
+    CLAMP_TO_EDGE: 6,
+    NEAREST: 7,
+    LINEAR: 8,
+    LINEAR_MIPMAP_LINEAR: 9,
+    UNPACK_FLIP_Y_WEBGL: 10,
+    UNPACK_PREMULTIPLY_ALPHA_WEBGL: 11,
+    RGBA: 12,
+    UNSIGNED_BYTE: 13,
+    createTexture: () => ({}),
+    bindTexture() {},
+    texParameteri() {},
+    pixelStorei() {},
+    texImage2D() {},
+    generateMipmap() {},
+    deleteTexture() {}
+  };
+
+  const renderer = {
+    gl: fakeGl,
+    cols: 20,
+    rows: 20,
+    maxH: 3,
+    cam: { pitch: 35, yaw: 0 },
+    camTarget: { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 },
+    flatTokens: false,
+    version: 1,
+    tokens: [],
+    _layout: [],
+    _clampTarget() {}
+  };
+  const view = {
+    sceneId: "scene-p2-fixes",
+    _historyKey: "scene-p2-fixes|",
+    paused: false,
+    _wakeAt: 0,
+    canvas: { clientWidth: 1280, clientHeight: 720, addEventListener() {}, removeEventListener() {} },
+    renderer
+  };
+
+  const caster = {
+    id: "tok-c-p2",
+    name: "测试剑客",
+    center: { x: 400, y: 400 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-c-p2",
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            attackOnDamage: true,
+            slots: {
+              attack: { src: "atk-p2.png", scale: 1 },
+              ultimate: { src: "ult-p2.png", scale: 1, duration: 200 }
+            },
+            ultimateTargetFx: {
+              enabled: true,
+              src: "old-fx.png",
+              mode: "ground",
+              size: 3,
+              cols: 2,
+              rows: 2,
+              fps: 10
+            }
+          }
+        }
+      }
+    }
+  };
+  const target = {
+    id: "tok-t-p2",
+    center: { x: 1200, y: 1200 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-t-p2",
+      hidden: false,
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { hit: { src: "t-hit-p2.png", scale: 1 } }
+          }
+        }
+      }
+    }
+  };
+  renderer._layout = [
+    { t: { id: "tok-c-p2", facing: 1 }, base: [4, 0, 4, 0], w: 1, h: 1.5, hDraw: 1.5 },
+    { t: { id: "tok-t-p2", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
+  ];
+
+  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const settingsMap = new Map([
+    [`${MODULE_ID}.dioramaActionSprites`, {}],
+    [`${MODULE_ID}.dioramaHitEffects`, {}]
+  ]);
+
+  const flushDueTimers = targetTime => {
+    for (const [id, entry] of [...scheduled]) {
+      if (entry.runAt <= targetTime) {
+        scheduled.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  performance.now = () => nowMs;
+  try {
+    await withMockEnvAsync({
+      Image: MockImg,
+      document: {
+        createElement: () => ({
+          setAttribute() {},
+          remove() {},
+          addEventListener() {},
+          removeEventListener() {},
+          style: { setProperty() {} },
+          classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
+        })
+      },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, { fn, delay, runAt: nowMs + delay });
+        return id;
+      },
+      clearTimeout: id => {
+        scheduled.delete(id);
+      },
+      canvas: {
+        ready: true,
+        scene: { id: "scene-p2-fixes" },
+        dimensions: { size: 100, sceneX: 0, sceneY: 0 },
+        tokens: { placeables: [caster, target] }
+      },
+      game: {
+        user: { get isGM() { return isGMFlag; } },
+        modules: new Map([["rutz-diorama", rutzMod]]),
+        settings: {
+          settings: settingsMap,
+          get: (_ns, key) => (key === "dioramaHitEffects" ? hitEffectsSetting : true)
+        }
+      }
+    }, async () => {
+      try {
+        // 1. P2-2：当关闭 2.5D 受击效果时，即使开启 attackOnDamage，出招阶段仍保留攻击槽播放，不会丢失攻击动画
+        hitEffectsSetting = false;
+        assert.equal(handleDioramaActionEffect({ token: caster, targetTokens: [target], kind: "attack" }), true);
+        assert.equal(getActiveDioramaActionState("tok-c-p2")?.slot, "attack");
+        stopDioramaActionSprites();
+
+        // 开启 2.5D 受击效果时，出招阶段才按 attackOnDamage 跳过等待伤害联动
+        hitEffectsSetting = true;
+        assert.equal(handleDioramaActionEffect({ token: caster, targetTokens: [target], kind: "attack" }), false);
+
+        // 2. P2-1：阶段二播放期间目标被隐藏并移出布局后，buildUltimateTarget3DEffects 不再生成贴地特效
+        const resVis = startUltimateTargetFx({
+          view,
+          config: caster.document.flags[MODULE_ID].actionSprites.ultimateTargetFx,
+          targetTokens: [target],
+          now: nowMs
+        });
+        assert.equal(resVis.started, true);
+        const fxImg1 = createdImages.find(i => i.src === "old-fx.png");
+        fxImg1.onload?.();
+        assert.equal(buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs).length, 1);
+
+        target.visible = false;
+        target.document.hidden = true;
+        renderer._layout = [renderer._layout[0]];
+        assert.equal(buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs).length, 0);
+        stopUltimateTargetFx("stopped");
+
+        // 3. 缓存清理优化：替换目标特效路径或上次加载失败后，warmSceneActionSprites 释放旧缓存并保留新/失败恢复能力
+        target.visible = true;
+        target.document.hidden = false;
+        renderer._layout = [
+          { t: { id: "tok-c-p2", facing: 1 }, base: [4, 0, 4, 0], w: 1, h: 1.5, hDraw: 1.5 },
+          { t: { id: "tok-t-p2", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
+        ];
+        caster.document.flags[MODULE_ID].actionSprites.ultimateTargetFx.src = "bad-fx.png";
+        warmSceneActionSprites(view, { enabled: true });
+        assert.equal(hasCachedTargetFxMedia("old-fx.png"), false, "已替换掉的旧目标特效缓存应被释放");
+        assert.equal(hasCachedTargetFxMedia("bad-fx.png"), true);
+        createdImages.find(i => i.src === "bad-fx.png")?.onerror?.();
+        // 再次预热同一场景（保留已失败条目的配置会重建，切换后失败条目也被清理）
+        caster.document.flags[MODULE_ID].actionSprites.ultimateTargetFx.src = "delayed-sheet.png";
+        warmSceneActionSprites(view, { enabled: true });
+        assert.equal(hasCachedTargetFxMedia("bad-fx.png"), false, "历史失败目标特效缓存应被清理");
+        assert.equal(hasCachedTargetFxMedia("delayed-sheet.png"), true);
+
+        // 4. P2-3：阶段一结束时目标雪碧图尚未就绪，阶段二等待 onload 就绪后再同步切镜、从第0帧起播和启动受击
+        // 先让 caster 的 ult-p2.png 与 atk-p2.png 就绪，但刻意保持 delayed-sheet.png 未 onload
+        for (const img of createdImages) {
+          if (img.src === "ult-p2.png" || img.src === "atk-p2.png" || img.src === "t-hit-p2.png") img.onload?.();
+        }
+        assert.equal(handleDioramaUltimateEffect({
+          token: caster,
+          targetTokens: [caster, target],
+          moveName: "延迟爆发"
+        }), true);
+        assert.equal(isUltimateStageActive(), true);
+        nowMs += 220;
+        flushDueTimers(nowMs);
+        // 阶段一已结束但 delayed-sheet.png 尚未就绪：此时尚未启动阶段二计时器/受击/切镜
+        assert.equal(isUltimateStageActive(), true);
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        assert.equal(getActiveDioramaActionState("tok-t-p2"), null);
+        assert.equal(renderer.camTarget.yaw, 12);
+
+        // 350ms 后雪碧图就绪 -> 在微任务落定后从当前时刻按第 0 帧开播、切镜到目标并挂上受击
+        nowMs += 350;
+        const delayedImg = createdImages.find(i => i.src === "delayed-sheet.png");
+        delayedImg.onload?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.ok(getActiveUltimateTargetFxState(), "素材就绪后应立即启动阶段二目标特效");
+        assert.equal(getActiveDioramaActionState("tok-t-p2")?.tag, "ultimate-target-hit");
+        assert.ok(renderer.camTarget.yaw < 0, "素材就绪后应同步切镜到目标");
+        const firstFrame = buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs);
+        assert.deepEqual(firstFrame[0].uv, computeSpriteSheetFrameUv(0, 2, 2, 256, 256), "首个可见帧必须从第 0 帧开始而非直接跳帧");
+        cancelDioramaUltimateTakeovers({ restoreCamera: true });
+
+        // 4b. 目标素材等待超时时可直接结束舞台恢复镜头，不会卡死
+        caster.document.flags[MODULE_ID].actionSprites.ultimateTargetFx.src = "never-loads.png";
+        assert.equal(handleDioramaUltimateEffect({
+          token: caster,
+          targetTokens: [target],
+          moveName: "超时收尾"
+        }), true);
+        nowMs += 220;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), true);
+        nowMs += 1300;
+        flushDueTimers(nowMs);
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(isUltimateStageActive(), false, "目标素材就绪超时后应直接结束舞台");
+        assert.equal(renderer.camTarget.yaw, 0);
+
+        // 5. P2-4：超过 16s 的慢放长视频（如 20250ms）不应被 16000ms 硬截断提前还原镜头
+        const longStage = startUltimateStage(view, { token: caster, moveName: "长绝招", durationMs: 20250 });
+        assert.ok(longStage);
+        nowMs += 16500;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), true, "超过 16s 时仍处于 20.25s 播放期内，舞台不应提前关闭");
+        extendUltimateStageDuration(longStage, 25000);
+        nowMs += 20000;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), true, "延长时间后在到期前仍应保持舞台激活");
+        nowMs += 6000;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), false, "超出实际延后保护时长才收起舞台");
+
+        // 校验 ensureUltimateTargetFxMediaReady 在显式超时参数下正常清理 waiter
+        const pendingReadyPromise = ensureUltimateTargetFxMediaReady({ enabled: true, src: "timeout-probe.png", mode: "upright" }, 150);
+        nowMs += 200;
+        flushDueTimers(nowMs);
+        assert.equal(await pendingReadyPromise, false);
+      } finally {
+        cancelDioramaUltimateTakeovers({ restoreCamera: false });
+        stopUltimateStage({ restoreCamera: false });
+        stopDioramaHitEffects();
+        stopDioramaActionSprites({ disposePool: true });
+      }
+    });
+  } finally {
+    performance.now = origPerfNow;
+  }
+});
+
+test("二轮审阅回归：系统受击开关联动、绝招连发清理阶段二、目标视频确认开播及超120秒合法慢放保活", async () => {
+  const scheduled = new Map();
+  let nextTimerId = 1;
+  let nowMs = 20000;
+  const origPerfNow = performance.now;
+  const createdVideos = [];
+  const createdImages = [];
+
+  class MockVideo {
+    constructor() {
+      this.src = "";
+      this.muted = true;
+      this.loop = false;
+      this.playsInline = true;
+      this.preload = "auto";
+      this.crossOrigin = "anonymous";
+      this.currentTime = 0;
+      this.duration = 2;
+      this.videoWidth = 512;
+      this.videoHeight = 512;
+      this.playbackRate = 1;
+      this.paused = true;
+      this.listeners = new Map();
+      this.nextPlayFactory = () => Promise.resolve();
+      createdVideos.push(this);
+    }
+    addEventListener(type, fn, opts) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push({ fn, once: Boolean(opts?.once) });
+    }
+    emit(type) {
+      const list = this.listeners.get(type) ?? [];
+      const keep = [];
+      for (const item of list) {
+        if (!item.once) keep.push(item);
+        item.fn({});
+      }
+      this.listeners.set(type, keep);
+    }
+    play() {
+      this.paused = false;
+      return this.nextPlayFactory(this);
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  class MockImg {
+    constructor() {
+      this.naturalWidth = 256;
+      this.naturalHeight = 256;
+      this.onload = null;
+      this.onerror = null;
+      createdImages.push(this);
+    }
+    set src(v) { this._src = v; }
+    get src() { return this._src; }
+  }
+
+  let systemHitEnabled = false;
+  const renderer = {
+    gl: {
+      TEXTURE_2D: 1, TEXTURE_WRAP_S: 2, TEXTURE_WRAP_T: 3, TEXTURE_MAG_FILTER: 4, TEXTURE_MIN_FILTER: 5,
+      CLAMP_TO_EDGE: 6, NEAREST: 7, LINEAR: 8, LINEAR_MIPMAP_LINEAR: 9,
+      UNPACK_FLIP_Y_WEBGL: 10, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 11, RGBA: 12, UNSIGNED_BYTE: 13,
+      createTexture: () => ({}), bindTexture() {}, texParameteri() {}, pixelStorei() {},
+      texImage2D() {}, generateMipmap() {}, deleteTexture() {}
+    },
+    cols: 20,
+    rows: 20,
+    maxH: 3,
+    cam: { pitch: 35, yaw: 0 },
+    camTarget: { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 },
+    flatTokens: false,
+    version: 1,
+    _layout: [],
+    _clampTarget() {}
+  };
+  const view = {
+    sceneId: "scene-r2",
+    _historyKey: "scene-r2|",
+    paused: false,
+    _wakeAt: 0,
+    canvas: { clientWidth: 1280, clientHeight: 720, addEventListener() {}, removeEventListener() {} },
+    renderer
+  };
+
+  const caster1 = {
+    id: "tok-c1-r2",
+    name: "施法甲",
+    center: { x: 400, y: 400 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-c1-r2",
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            attackOnDamage: true,
+            slots: {
+              attack: { src: "atk-r2.png", scale: 1 },
+              ultimate: { src: "ult1-r2.png", scale: 1, duration: 200 }
+            },
+            ultimateTargetFx: {
+              enabled: true,
+              src: "fx-target-r2.png",
+              mode: "upright",
+              size: 2.5,
+              duration: 1500
+            }
+          }
+        }
+      }
+    }
+  };
+  const caster2 = {
+    id: "tok-c2-r2",
+    name: "施法乙",
+    center: { x: 500, y: 600 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-c2-r2",
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { ultimate: { src: "ult2-r2.png", scale: 1, duration: 220 } }
+          }
+        }
+      }
+    }
+  };
+  const target = {
+    id: "tok-t-r2",
+    center: { x: 1200, y: 1200 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-t-r2",
+      hidden: false,
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { hit: { src: "hit-r2.png", scale: 1 } }
+          }
+        }
+      }
+    }
+  };
+  renderer._layout = [
+    { t: { id: "tok-c1-r2", facing: 1 }, base: [4, 0, 4, 0], w: 1, h: 1.5, hDraw: 1.5 },
+    { t: { id: "tok-c2-r2", facing: 1 }, base: [5, 0, 6, 0], w: 1, h: 1.5, hDraw: 1.5 },
+    { t: { id: "tok-t-r2", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
+  ];
+
+  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const settingsMap = new Map([
+    [`${MODULE_ID}.dioramaActionSprites`, {}],
+    [`${MODULE_ID}.dioramaHitEffects`, {}],
+    ["xjzl-system.enableHitEffects", {}]
+  ]);
+  const flushDueTimers = targetTime => {
+    for (const [id, entry] of [...scheduled]) {
+      if (entry.runAt <= targetTime) {
+        scheduled.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  performance.now = () => nowMs;
+  try {
+    await withMockEnvAsync({
+      Image: MockImg,
+      document: {
+        createElement: tag => (tag === "video" ? new MockVideo() : {
+          setAttribute() {},
+          remove() {},
+          addEventListener() {},
+          removeEventListener() {},
+          style: { setProperty() {} },
+          classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
+        })
+      },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, { fn, delay, runAt: nowMs + delay });
+        return id;
+      },
+      clearTimeout: id => {
+        scheduled.delete(id);
+      },
+      canvas: {
+        ready: true,
+        scene: { id: "scene-r2" },
+        dimensions: { size: 100, sceneX: 0, sceneY: 0 },
+        tokens: { placeables: [caster1, caster2, target] }
+      },
+      game: {
+        user: { isGM: true },
+        modules: new Map([["rutz-diorama", rutzMod]]),
+        settings: {
+          settings: settingsMap,
+          get: (ns, key) => {
+            if (ns === "xjzl-system" && key === "enableHitEffects") return systemHitEnabled;
+            return true;
+          }
+        }
+      }
+    }, async () => {
+      try {
+        // 1. P2-1：系统总开关 enableHitEffects 关闭时，即使模组开启受击，attackOnDamage 仍在出招阶段播放攻击
+        warmSceneActionSprites(view, { enabled: true });
+        for (const img of createdImages) img.onload?.();
+
+        systemHitEnabled = false;
+        assert.equal(handleDioramaActionEffect({ token: caster1, targetTokens: [target], kind: "attack" }), true);
+        assert.equal(getActiveDioramaActionState("tok-c1-r2")?.slot, "attack");
+        stopDioramaActionSprites();
+
+        systemHitEnabled = true;
+        assert.equal(handleDioramaActionEffect({ token: caster1, targetTokens: [target], kind: "attack" }), false);
+
+        // 2. P2-2：第一场绝招进入阶段二（目标特效 + 持续受击）后立即接管第二场绝招，旧目标特效与受击必须立即停止
+        assert.equal(handleDioramaUltimateEffect({ token: caster1, targetTokens: [target], moveName: "绝招一" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.ok(getActiveUltimateTargetFxState(), "第一场应已进入阶段二目标特效");
+        assert.equal(getActiveDioramaActionState("tok-t-r2")?.tag, "ultimate-target-hit");
+
+        assert.equal(handleDioramaUltimateEffect({ token: caster2, targetTokens: [], moveName: "绝招二" }), true);
+        assert.equal(getActiveUltimateTargetFxState(), null, "第二场接管后上一场目标特效必须立即清理");
+        assert.equal(getActiveDioramaActionState("tok-t-r2"), null, "第二场接管后上一场目标持续受击必须立即停止");
+        assert.equal(getActiveDioramaActionState("tok-c2-r2")?.slot, "ultimate");
+        assert.equal(isUltimateStageActive(), true);
+
+        // 第二场正常结束时镜头完整还原到绝招一之前的初始坐标
+        nowMs += 240;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(renderer.camTarget.yaw, 0);
+        assert.equal(renderer.camTarget.x, 8);
+        assert.equal(renderer.camTarget.zoom, 7);
+
+        // 3. P2-3：目标视频 play() 挂起时不得提前切镜与启动受击；超时后清理并还原镜头；兑现后才同步启动
+        let resolveLatePlay = null;
+        caster1.document.flags[MODULE_ID].actionSprites.ultimateTargetFx.src = "target-video-r2.webm";
+        warmSceneActionSprites(view, { enabled: true });
+        const fxVideo = createdVideos.find(v => v.src === "target-video-r2.webm");
+        assert.ok(fxVideo);
+        fxVideo.nextPlayFactory = () => new Promise(resolve => { resolveLatePlay = resolve; });
+        fxVideo.emit("loadeddata");
+
+        assert.equal(handleDioramaUltimateEffect({ token: caster1, targetTokens: [target], moveName: "视频挂起绝招" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.equal(renderer.camTarget.yaw, 12, "视频 play() 未兑现前不得切镜到目标");
+        assert.equal(getActiveDioramaActionState("tok-t-r2"), null, "视频 play() 未兑现前不得触发受击");
+        assert.deepEqual(buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs), []);
+
+        // 1200ms 短超时后自动取消目标特效、关闭舞台并还原镜头
+        nowMs += 1250;
+        flushDueTimers(nowMs);
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(renderer.camTarget.yaw, 0);
+        resolveLatePlay?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(fxVideo.paused, true, "超时后的迟到 play() 兑现应将视频立即暂停");
+
+        // 3b. 目标视频在 150ms 时正常兑现 play()：等待期间不动，兑现后才同步切镜、启动受击与输出特效
+        let resolveGoodPlay = null;
+        fxVideo.nextPlayFactory = () => new Promise(resolve => { resolveGoodPlay = resolve; });
+        assert.equal(handleDioramaUltimateEffect({ token: caster1, targetTokens: [target], moveName: "视频正常开播" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.equal(renderer.camTarget.yaw, 12);
+        assert.equal(getActiveDioramaActionState("tok-t-r2"), null);
+
+        nowMs += 150;
+        resolveGoodPlay?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.ok(renderer.camTarget.yaw < 0, "视频开播确认后应切镜到目标");
+        assert.equal(getActiveDioramaActionState("tok-t-r2")?.tag, "ultimate-target-hit");
+        assert.equal(buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs).length, 1);
+
+        fxVideo.emit("ended");
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        assert.equal(getActiveDioramaActionState("tok-t-r2"), null);
+        assert.equal(isUltimateStageActive(), false);
+
+        // 4. P2-4：50 秒片段按 0.25x 慢放（200250ms）不应被 120s 上限提前截断
+        const slowMoMs = computeVideoFallbackTimeoutMs(50, "ultimate", { rate: 0.25 });
+        assert.equal(slowMoMs, 200250);
+        const slowStage = startUltimateStage(view, { token: caster1, moveName: "超长慢放", durationMs: slowMoMs });
+        assert.ok(slowStage);
+        extendUltimateStageDuration(slowStage, slowMoMs);
+        nowMs += 120500;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), true, "超过 120s 仍处于合法慢放播放期内，舞台不得提前关闭");
+        nowMs += 78500;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), true, "未满 200.25s 时舞台仍应保持激活");
+        nowMs += 2000;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), false, "超出实际保护时长后才关闭舞台");
+      } finally {
+        cancelDioramaUltimateTakeovers({ restoreCamera: false });
+        stopUltimateStage({ restoreCamera: false });
+        stopDioramaHitEffects();
+        stopDioramaActionSprites({ disposePool: true });
+      }
+    });
+  } finally {
+    performance.now = origPerfNow;
+  }
+});
+
+test("三轮复审回归：目标短视频待确认开播不提前到期、玩家失去视野不切镜", async () => {
+  const scheduled = new Map();
+  let nextTimerId = 1;
+  let nowMs = 30000;
+  const origPerfNow = performance.now;
+  const createdVideos = [];
+  const createdImages = [];
+
+  class MockVideo {
+    constructor() {
+      this.src = "";
+      this.muted = true;
+      this.loop = false;
+      this.playsInline = true;
+      this.preload = "auto";
+      this.crossOrigin = "anonymous";
+      this.currentTime = 0;
+      this.duration = 2;
+      this.videoWidth = 512;
+      this.videoHeight = 512;
+      this.playbackRate = 1;
+      this.paused = true;
+      this.listeners = new Map();
+      this.nextPlayFactory = () => Promise.resolve();
+      createdVideos.push(this);
+    }
+    addEventListener(type, fn, opts) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push({ fn, once: Boolean(opts?.once) });
+    }
+    emit(type) {
+      const list = this.listeners.get(type) ?? [];
+      const keep = [];
+      for (const item of list) {
+        if (!item.once) keep.push(item);
+        item.fn({});
+      }
+      this.listeners.set(type, keep);
+    }
+    play() {
+      this.paused = false;
+      return this.nextPlayFactory(this);
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  class MockImg {
+    constructor() {
+      this.naturalWidth = 256;
+      this.naturalHeight = 256;
+      this.onload = null;
+      this.onerror = null;
+      createdImages.push(this);
+    }
+    set src(v) { this._src = v; }
+    get src() { return this._src; }
+  }
+
+  let isGMFlag = false;
+  const renderer = {
+    gl: {
+      TEXTURE_2D: 1, TEXTURE_WRAP_S: 2, TEXTURE_WRAP_T: 3, TEXTURE_MAG_FILTER: 4, TEXTURE_MIN_FILTER: 5,
+      CLAMP_TO_EDGE: 6, NEAREST: 7, LINEAR: 8, LINEAR_MIPMAP_LINEAR: 9,
+      UNPACK_FLIP_Y_WEBGL: 10, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 11, RGBA: 12, UNSIGNED_BYTE: 13,
+      createTexture: () => ({}), bindTexture() {}, texParameteri() {}, pixelStorei() {},
+      texImage2D() {}, generateMipmap() {}, deleteTexture() {}
+    },
+    cols: 20,
+    rows: 20,
+    maxH: 3,
+    cam: { pitch: 35, yaw: 0 },
+    camTarget: { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 },
+    flatTokens: false,
+    version: 1,
+    _layout: [],
+    _clampTarget() {}
+  };
+  const view = {
+    sceneId: "scene-r3",
+    _historyKey: "scene-r3|",
+    paused: false,
+    _wakeAt: 0,
+    canvas: { clientWidth: 1280, clientHeight: 720, addEventListener() {}, removeEventListener() {} },
+    renderer
+  };
+
+  const caster = {
+    id: "tok-c-r3",
+    name: "短剑绝招",
+    center: { x: 400, y: 400 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-c-r3",
+      hidden: false,
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { ultimate: { src: "ult-r3.png", scale: 1, duration: 200 } },
+            ultimateTargetFx: {
+              enabled: true,
+              src: "short-fx-r3.webm",
+              mode: "upright",
+              size: 2.5,
+              start: 0,
+              end: 0.2,
+              rate: 1
+            }
+          }
+        }
+      }
+    }
+  };
+  const target = {
+    id: "tok-t-r3",
+    center: { x: 1200, y: 1200 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-t-r3",
+      hidden: false,
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { hit: { src: "hit-r3.png", scale: 1 } }
+          }
+        }
+      }
+    }
+  };
+  renderer._layout = [
+    { t: { id: "tok-c-r3", facing: 1 }, base: [4, 0, 4, 0], w: 1, h: 1.5, hDraw: 1.5 },
+    { t: { id: "tok-t-r3", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
+  ];
+
+  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const settingsMap = new Map([
+    [`${MODULE_ID}.dioramaActionSprites`, {}],
+    [`${MODULE_ID}.dioramaHitEffects`, {}]
+  ]);
+  const flushDueTimers = targetTime => {
+    for (const [id, entry] of [...scheduled]) {
+      if (entry.runAt <= targetTime) {
+        scheduled.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  performance.now = () => nowMs;
+  try {
+    await withMockEnvAsync({
+      Image: MockImg,
+      document: {
+        createElement: tag => (tag === "video" ? new MockVideo() : {
+          setAttribute() {},
+          remove() {},
+          addEventListener() {},
+          removeEventListener() {},
+          style: { setProperty() {} },
+          classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
+        })
+      },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, { fn, delay, runAt: nowMs + delay });
+        return id;
+      },
+      clearTimeout: id => {
+        scheduled.delete(id);
+      },
+      canvas: {
+        ready: true,
+        scene: { id: "scene-r3" },
+        dimensions: { size: 100, sceneX: 0, sceneY: 0 },
+        tokens: { placeables: [caster, target] }
+      },
+      game: {
+        user: { get isGM() { return isGMFlag; } },
+        modules: new Map([["rutz-diorama", rutzMod]]),
+        settings: {
+          settings: settingsMap,
+          get: () => true
+        }
+      }
+    }, async () => {
+      try {
+        warmSceneActionSprites(view, { enabled: true });
+        for (const img of createdImages) img.onload?.();
+        const fxVideo = createdVideos.find(v => v.src === "short-fx-r3.webm");
+        assert.ok(fxVideo);
+        fxVideo.emit("loadeddata");
+
+        // 1. P2-1：0.2s 裁剪片段兜底为 450ms；play() 在 500ms 才兑现，仍在 1200ms 确认窗口内，不得被提前过期取消
+        let resolveDelayedPlay = null;
+        fxVideo.nextPlayFactory = () => new Promise(resolve => { resolveDelayedPlay = resolve; });
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "瞬闪短片段" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.ok(getActiveUltimateTargetFxState());
+
+        // 推进 470ms（超过 450ms 兜底），由于 play() 尚未确认，目标特效与舞台必须仍在等待
+        nowMs += 470;
+        flushDueTimers(nowMs);
+        assert.ok(getActiveUltimateTargetFxState(), "待开播确认期间短视频不得按兜底 450ms 提前过期");
+        assert.equal(isUltimateStageActive(), true);
+        assert.equal(renderer.camTarget.yaw, 12);
+
+        // 推进 30ms 至总计 500ms 处兑现 play() -> 此时才启动 450ms 媒体计时、同步切镜和受击
+        nowMs += 30;
+        resolveDelayedPlay?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.ok(getActiveUltimateTargetFxState());
+        assert.ok(renderer.camTarget.yaw < 0, "开播确认后应切镜到目标");
+        assert.equal(getActiveDioramaActionState("tok-t-r3")?.tag, "ultimate-target-hit");
+        assert.equal(buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs).length, 1);
+
+        // 确认后 400ms 内仍播放（若从 start 时算早已超 450ms），到 500ms 才由新起点计时正常到期
+        nowMs += 400;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), true, "应以开播确认时刻作为计时起点");
+        nowMs += 100;
+        flushDueTimers(nowMs);
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(renderer.camTarget.yaw, 0);
+
+        // 2. P2-2：普通玩家在等待 play() 确认期间失去目标视野（token.visible = false 且旧 _layout 未刷新），确认后不得切镜与启动受击
+        isGMFlag = false;
+        target.visible = true;
+        let resolveHiddenWait = null;
+        fxVideo.nextPlayFactory = () => new Promise(resolve => { resolveHiddenWait = resolve; });
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "失明校验" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.ok(getActiveUltimateTargetFxState());
+
+        // 玩家视野失去目标，但 renderer._layout 仍保留上一帧条目
+        target.visible = false;
+        assert.equal(filterValidUltimateTargets(caster, [target], renderer).length, 0);
+
+        nowMs += 150;
+        resolveHiddenWait?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(getActiveUltimateTargetFxState(), null, "无可见目标时确认后应立即取消目标特效");
+        assert.equal(getActiveDioramaActionState("tok-t-r3"), null, "无可见目标时不得启动受击动作");
+        assert.equal(isUltimateStageActive(), false, "无可见目标时应收尾关闭舞台");
+        assert.equal(renderer.camTarget.yaw, 0, "无可见目标时不得切镜并应还原初始镜头");
+
+        // 对照：GM 用户即使 token.visible === false 仍视为可见
+        isGMFlag = true;
+        assert.equal(filterValidUltimateTargets(caster, [target], renderer).length, 1);
+      } finally {
+        cancelDioramaUltimateTakeovers({ restoreCamera: false });
+        stopUltimateStage({ restoreCamera: false });
+        stopDioramaHitEffects();
+        stopDioramaActionSprites({ disposePool: true });
+      }
+    });
+  } finally {
+    performance.now = origPerfNow;
+  }
+});
+
+test("四轮复审回归：动作中途按F保留翻转、绝招俯视退出清演出镜头及施法者失视止步", async () => {
+  // 1. P2-1：动作播放中途按 F 手动翻转，后续动作帧不得用新 flip 覆盖 _faces.flipSeen 吞掉翻转
+  const computeRutzFaceFor = (faces, t) => {
+    if (!t.facing) return t.flip ? -1 : 1;
+    const m = faces.get(String(t.id));
+    if (!m) return t.flip ? -1 : 1;
+    const turned = Boolean(t.flip) !== m.flipSeen ? -1 : 1;
+    return (m.face !== Math.sign(t.facing) ? -1 : 1) * turned;
+  };
+
+  const faces = new Map([["c-r4", { x: 5, z: 5, face: -1, flipSeen: false, seen: 1 }]]);
+  const faceRenderer = {
+    cam: { pitch: 35, yaw: 0 },
+    flatTokens: false,
+    frameNo: 10,
+    _faces: faces
+  };
+  const faceView = { renderer: faceRenderer, _wakeAt: 0 };
+  const faceCaster = { id: "c-r4", center: { x: 500, y: 500 }, document: { id: "c-r4", flags: {} } };
+  const faceTarget = { id: "t-r4", center: { x: 800, y: 500 }, document: { id: "t-r4" } };
+
+  try {
+    const act = triggerDioramaAction({
+      view: faceView,
+      token: faceCaster,
+      targetTokens: [faceTarget],
+      slot: "attack",
+      now: 1000
+    });
+    assert.equal(act.started, true);
+
+    const tokenData = { id: "c-r4", facing: 1, flip: false, x: 5, z: 5 };
+    const layout = [{
+      t: tokenData,
+      base: [5, 1, 5],
+      ring: [5, 1, 5],
+      w: 1,
+      h: 1.5,
+      hDraw: 1.5,
+      fall: 0,
+      fallDir: 1,
+      flip: -1
+    }];
+    applyActionSpritesToStandeeLayout(faceRenderer, layout, { right: [1, 0, 0] }, 1040);
+    assert.equal(layout[0].flip, 1);
+    assert.equal(faces.get("c-r4").face, 1);
+    assert.equal(faces.get("c-r4").flipSeen, false);
+
+    // 动作仍在播放中途按 F 翻转：tokenData.flip 变为 true，Rutz _faceFor 先算出 -1
+    tokenData.flip = true;
+    layout[0].flip = computeRutzFaceFor(faces, tokenData);
+    assert.equal(layout[0].flip, -1);
+
+    // 后续动作渲染帧不得将 flipSeen 覆写成 true，也不得把 L.flip 强改回 1
+    faceRenderer.frameNo = 11;
+    applyActionSpritesToStandeeLayout(faceRenderer, layout, { right: [1, 0, 0] }, 1080);
+    assert.equal(layout[0].flip, -1, "动作中途按 F 后的当帧立牌翻转必须保留");
+    assert.equal(faces.get("c-r4").flipSeen, false, "不得把手动按 F 后的新 flip 写入 flipSeen 吞掉翻转");
+
+    // 动作结束回到待机，Rutz _faceFor 仍朝左侧（-1）
+    assert.equal(computeRutzFaceFor(faces, tokenData), -1);
+    layout[0].flip = computeRutzFaceFor(faces, tokenData);
+    applyActionSpritesToStandeeLayout(faceRenderer, layout, { right: [1, 0, 0] }, 2000);
+    assert.equal(layout[0].flip, -1);
+  } finally {
+    stopDioramaActionSprites({ disposePool: true });
+  }
+
+  // 2 & 3：绝招俯视交接 + 施法者在开播等待期间失去可见性
+  const scheduled = new Map();
+  let nextTimerId = 1;
+  let nowMs = 40000;
+  const origPerfNow = performance.now;
+  const createdVideos = [];
+  const createdImages = [];
+
+  class MockVideo {
+    constructor() {
+      this.src = "";
+      this.muted = true;
+      this.loop = false;
+      this.playsInline = true;
+      this.preload = "auto";
+      this.crossOrigin = "anonymous";
+      this.currentTime = 0;
+      this.duration = 2;
+      this.videoWidth = 512;
+      this.videoHeight = 512;
+      this.playbackRate = 1;
+      this.paused = true;
+      this.listeners = new Map();
+      this.nextPlayFactory = () => Promise.resolve();
+      createdVideos.push(this);
+    }
+    addEventListener(type, fn, opts) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push({ fn, once: Boolean(opts?.once) });
+    }
+    emit(type) {
+      const list = this.listeners.get(type) ?? [];
+      const keep = [];
+      for (const item of list) {
+        if (!item.once) keep.push(item);
+        item.fn({});
+      }
+      this.listeners.set(type, keep);
+    }
+    play() {
+      this.paused = false;
+      return this.nextPlayFactory(this);
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  class MockImg {
+    constructor() {
+      this.naturalWidth = 256;
+      this.naturalHeight = 256;
+      this.onload = null;
+      this.onerror = null;
+      createdImages.push(this);
+    }
+    set src(v) { this._src = v; }
+    get src() { return this._src; }
+  }
+
+  let isGMFlag = false;
+  const canvasListeners = new Map();
+  const renderer = {
+    gl: {
+      TEXTURE_2D: 1, TEXTURE_WRAP_S: 2, TEXTURE_WRAP_T: 3, TEXTURE_MAG_FILTER: 4, TEXTURE_MIN_FILTER: 5,
+      CLAMP_TO_EDGE: 6, NEAREST: 7, LINEAR: 8, LINEAR_MIPMAP_LINEAR: 9,
+      UNPACK_FLIP_Y_WEBGL: 10, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 11, RGBA: 12, UNSIGNED_BYTE: 13,
+      createTexture: () => ({}), bindTexture() {}, texParameteri() {}, pixelStorei() {},
+      texImage2D() {}, generateMipmap() {}, deleteTexture() {}
+    },
+    cols: 20,
+    rows: 20,
+    maxH: 3,
+    topDown: false,
+    _yawBeforeTop: undefined,
+    opts: { pitch: 35 },
+    cam: { pitch: 35, yaw: 0 },
+    camTarget: { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 },
+    flatTokens: false,
+    version: 1,
+    _layout: [],
+    _clampTarget() {},
+    setTopDown(on) {
+      on = Boolean(on);
+      if (on === this.topDown) return;
+      this.topDown = on;
+      if (on) {
+        this._yawBeforeTop = this.camTarget.yaw;
+        this.camTarget.yaw = Math.round(this.camTarget.yaw / 360) * 360;
+      } else if (this._yawBeforeTop !== undefined) {
+        this.camTarget.yaw = this._yawBeforeTop;
+      }
+      this.camTarget.pitch = on ? 89.5 : this.opts.pitch;
+      this.cam.pitch = this.camTarget.pitch;
+    }
+  };
+  const view = {
+    sceneId: "scene-r4",
+    _historyKey: "scene-r4|",
+    paused: false,
+    _wakeAt: 0,
+    canvas: {
+      clientWidth: 1280,
+      clientHeight: 720,
+      addEventListener(type, fn) { canvasListeners.set(type, fn); },
+      removeEventListener(type) { canvasListeners.delete(type); }
+    },
+    renderer
+  };
+
+  const caster = {
+    id: "tok-c-r4",
+    name: "斜俯交接者",
+    center: { x: 400, y: 400 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-c-r4",
+      hidden: false,
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { ultimate: { src: "ult-r4.png", scale: 1, duration: 200 } },
+            ultimateTargetFx: {
+              enabled: true,
+              src: "fx-r4.webm",
+              mode: "upright",
+              size: 2.5
+            }
+          }
+        }
+      }
+    }
+  };
+  const target = {
+    id: "tok-t-r4",
+    center: { x: 1200, y: 1200 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-t-r4",
+      hidden: false,
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { hit: { src: "hit-r4.png", scale: 1 } }
+          }
+        }
+      }
+    }
+  };
+  renderer._layout = [
+    { t: { id: "tok-c-r4", facing: 1 }, base: [4, 0, 4, 0], w: 1, h: 1.5, hDraw: 1.5 },
+    { t: { id: "tok-t-r4", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
+  ];
+
+  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const settingsMap = new Map([
+    [`${MODULE_ID}.dioramaActionSprites`, {}],
+    [`${MODULE_ID}.dioramaHitEffects`, {}]
+  ]);
+  const flushDueTimers = targetTime => {
+    for (const [id, entry] of [...scheduled]) {
+      if (entry.runAt <= targetTime) {
+        scheduled.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  performance.now = () => nowMs;
+  try {
+    await withMockEnvAsync({
+      Image: MockImg,
+      document: {
+        createElement: tag => (tag === "video" ? new MockVideo() : {
+          setAttribute() {},
+          remove() {},
+          addEventListener() {},
+          removeEventListener() {},
+          style: { setProperty() {} },
+          classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
+        })
+      },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, { fn, delay, runAt: nowMs + delay });
+        return id;
+      },
+      clearTimeout: id => {
+        scheduled.delete(id);
+      },
+      canvas: {
+        ready: true,
+        scene: { id: "scene-r4" },
+        dimensions: { size: 100, sceneX: 0, sceneY: 0 },
+        tokens: { placeables: [caster, target] }
+      },
+      game: {
+        user: { get isGM() { return isGMFlag; } },
+        modules: new Map([["rutz-diorama", rutzMod]]),
+        settings: {
+          settings: settingsMap,
+          get: () => true
+        }
+      }
+    }, async () => {
+      try {
+        // 2a. P2-2：绝招进行期间用户切换俯视（Y 键），绝招在俯视期间结束；回到斜视时应恢复初始 0° 与缩放 7
+        const ultStage = startUltimateStage(view, { token: caster, moveName: "俯视切出", durationMs: 800 });
+        assert.ok(ultStage);
+        assert.equal(renderer.camTarget.yaw, 12);
+        assert.ok(renderer.camTarget.zoom < 7);
+
+        renderer.setTopDown(true);
+        assert.equal(renderer.topDown, true);
+        assert.equal(renderer._yawBeforeTop, 12);
+
+        nowMs += 900;
+        flushDueTimers(nowMs);
+        assert.equal(isUltimateStageActive(), false);
+        // 保持俯视模式不强切回斜视，但位置/缩放与退出俯视记忆角度已清除演出临时值
+        assert.equal(renderer.topDown, true);
+        assert.equal(renderer.camTarget.pitch, 89.5);
+        assert.equal(renderer.camTarget.zoom, 7);
+        assert.equal(renderer.camTarget.x, 8);
+        assert.equal(renderer._yawBeforeTop, 0);
+
+        renderer.setTopDown(false);
+        assert.equal(renderer.camTarget.yaw, 0);
+        assert.equal(renderer.camTarget.zoom, 7);
+
+        // 2b. 即便用户在俯视期间还拖动了镜头（userInteracted = true），退出俯视也不应落回演出 12°
+        const ultStageDrag = startUltimateStage(view, { token: caster, moveName: "俯视拖拽", durationMs: 800 });
+        assert.ok(ultStageDrag);
+        renderer.setTopDown(true);
+        canvasListeners.get("pointerdown")?.();
+        renderer.camTarget.x = 14;
+        stopUltimateStage({ restoreCamera: true, stage: ultStageDrag });
+        assert.equal(renderer.camTarget.x, 14, "用户交互位置保留");
+        assert.equal(renderer._yawBeforeTop, 0, "退出俯视偏航角仍应清理演出临时角度");
+        renderer.setTopDown(false);
+        assert.equal(renderer.camTarget.yaw, 0);
+        renderer.camTarget.x = 8;
+        renderer.camTarget.z = 8;
+        renderer.camTarget.zoom = 7;
+        renderer.camTarget.pitch = 35;
+        renderer.cam.pitch = 35;
+
+        // 3. P2-3：普通玩家在等待目标视频 play() 确认期间失去施法者可见性（旧 _layout 未刷新），确认后不得触发第二阶段
+        warmSceneActionSprites(view, { enabled: true });
+        for (const img of createdImages) img.onload?.();
+        const fxVideo = createdVideos.find(v => v.src === "fx-r4.webm");
+        assert.ok(fxVideo);
+        fxVideo.emit("loadeddata");
+
+        isGMFlag = false;
+        caster.visible = true;
+        target.visible = true;
+        let resolvePlayWait = null;
+        fxVideo.nextPlayFactory = () => new Promise(resolve => { resolvePlayWait = resolve; });
+
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "施法者失视" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.ok(getActiveUltimateTargetFxState());
+
+        // 施法者对普通玩家不可见，但旧 renderer._layout 仍保留施法者条目
+        caster.visible = false;
+        nowMs += 150;
+        resolvePlayWait?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(getActiveUltimateTargetFxState(), null, "施法者不可见时不得启动阶段二目标特效");
+        assert.equal(getActiveDioramaActionState("tok-t-r4"), null, "施法者不可见时不得启动目标持续受击");
+        assert.equal(isUltimateStageActive(), false, "施法者不可见时应关闭舞台");
+        assert.equal(renderer.camTarget.yaw, 0);
+
+        // 对照：GM 玩家不受 caster.visible === false 拦截
+        isGMFlag = true;
+        fxVideo.nextPlayFactory = () => Promise.resolve();
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "GM可见" }), true);
+        cancelDioramaUltimateTakeovers({ restoreCamera: false });
+      } finally {
+        cancelDioramaUltimateTakeovers({ restoreCamera: false });
+        stopUltimateStage({ restoreCamera: false });
+        stopDioramaHitEffects();
+        stopDioramaActionSprites({ disposePool: true });
+      }
+    });
+  } finally {
+    performance.now = origPerfNow;
+  }
+});
+
+test("五轮复审回归：俯视插值期间立即拦截与收尾、同场景换楼层彻底清理且不覆盖新楼层镜头", async () => {
+  const scheduled = new Map();
+  let nextTimerId = 1;
+  let nowMs = 50000;
+  const origPerfNow = performance.now;
+  const createdVideos = [];
+  const createdImages = [];
+
+  class MockVideo {
+    constructor() {
+      this.src = "";
+      this.muted = true;
+      this.loop = false;
+      this.playsInline = true;
+      this.preload = "auto";
+      this.crossOrigin = "anonymous";
+      this.currentTime = 0;
+      this.duration = 2;
+      this.videoWidth = 512;
+      this.videoHeight = 512;
+      this.playbackRate = 1;
+      this.paused = true;
+      this.listeners = new Map();
+      this.nextPlayFactory = () => Promise.resolve();
+      createdVideos.push(this);
+    }
+    addEventListener(type, fn, opts) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push({ fn, once: Boolean(opts?.once) });
+    }
+    emit(type) {
+      const list = this.listeners.get(type) ?? [];
+      const keep = [];
+      for (const item of list) {
+        if (!item.once) keep.push(item);
+        item.fn({});
+      }
+      this.listeners.set(type, keep);
+    }
+    play() {
+      this.paused = false;
+      return this.nextPlayFactory(this);
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  class MockImg {
+    constructor() {
+      this.naturalWidth = 256;
+      this.naturalHeight = 256;
+      this.onload = null;
+      this.onerror = null;
+      createdImages.push(this);
+    }
+    set src(v) { this._src = v; }
+    get src() { return this._src; }
+  }
+
+  let activeLevel = { id: "lvl-1" };
+  let activeLevels = new Map([["lvl-1", {}], ["lvl-2", {}]]);
+  const renderer = {
+    gl: {
+      TEXTURE_2D: 1, TEXTURE_WRAP_S: 2, TEXTURE_WRAP_T: 3, TEXTURE_MAG_FILTER: 4, TEXTURE_MIN_FILTER: 5,
+      CLAMP_TO_EDGE: 6, NEAREST: 7, LINEAR: 8, LINEAR_MIPMAP_LINEAR: 9,
+      UNPACK_FLIP_Y_WEBGL: 10, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 11, RGBA: 12, UNSIGNED_BYTE: 13,
+      createTexture: () => ({}), bindTexture() {}, texParameteri() {}, pixelStorei() {},
+      texImage2D() {}, generateMipmap() {}, deleteTexture() {}
+    },
+    cols: 20,
+    rows: 20,
+    maxH: 3,
+    topDown: false,
+    _yawBeforeTop: undefined,
+    opts: { pitch: 35 },
+    // 注意：真实 Rutz 按 Y 后仅置 topDown=true 与 camTarget.pitch=89.5，cam.pitch 仍会短暂插值停在 35°
+    cam: { pitch: 35, yaw: 0 },
+    camTarget: { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 },
+    flatTokens: false,
+    version: 1,
+    _layout: [],
+    _clampTarget() {},
+    render() { return undefined; },
+    needsFrame() { return false; },
+    pauseVideos() {},
+    setEffects(list) { return list; },
+    setTopDownInterpolating(on) {
+      on = Boolean(on);
+      if (on === this.topDown) return;
+      this.topDown = on;
+      if (on) {
+        this._yawBeforeTop = this.camTarget.yaw;
+        this.camTarget.yaw = Math.round(this.camTarget.yaw / 360) * 360;
+      } else if (this._yawBeforeTop !== undefined) {
+        this.camTarget.yaw = this._yawBeforeTop;
+      }
+      this.camTarget.pitch = on ? 89.5 : this.opts.pitch;
+      // 故意保持 this.cam.pitch = 35，模拟插值尚未到达 80° 的窗口期
+    }
+  };
+  const canvasListeners = new Map();
+  const view = {
+    sceneId: "scene-r5",
+    _historyKey: "scene-r5|lvl-1",
+    paused: false,
+    _wakeAt: 0,
+    canvas: {
+      clientWidth: 1280,
+      clientHeight: 720,
+      addEventListener(type, fn) { canvasListeners.set(type, fn); },
+      removeEventListener(type) { canvasListeners.delete(type); }
+    },
+    renderer
+  };
+
+  const caster = {
+    id: "tok-c-r5",
+    name: "俯视切层侠",
+    center: { x: 400, y: 400 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-c-r5",
+      hidden: false,
+      level: "lvl-1",
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { ultimate: { src: "ult-r5.png", scale: 1, duration: 200 } },
+            ultimateTargetFx: {
+              enabled: true,
+              src: "fx-r5.webm",
+              mode: "ground",
+              size: 2.5
+            }
+          }
+        }
+      }
+    }
+  };
+  const target = {
+    id: "tok-t-r5",
+    center: { x: 1200, y: 1200 },
+    visible: true,
+    renderable: true,
+    document: {
+      id: "tok-t-r5",
+      hidden: false,
+      level: "lvl-1",
+      flags: {
+        [MODULE_ID]: {
+          actionSprites: {
+            version: 1,
+            slots: { hit: { src: "hit-r5.png", scale: 1 } }
+          }
+        }
+      }
+    }
+  };
+  renderer._layout = [
+    { t: { id: "tok-c-r5", facing: 1 }, base: [4, 0, 4, 0], w: 1, h: 1.5, hDraw: 1.5 },
+    { t: { id: "tok-t-r5", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
+  ];
+
+  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const settingsMap = new Map([
+    [`${MODULE_ID}.dioramaActionSprites`, {}],
+    [`${MODULE_ID}.dioramaHitEffects`, {}]
+  ]);
+  const flushDueTimers = targetTime => {
+    for (const [id, entry] of [...scheduled]) {
+      if (entry.runAt <= targetTime) {
+        scheduled.delete(id);
+        entry.fn();
+      }
+    }
+  };
+
+  performance.now = () => nowMs;
+  try {
+    await withMockEnvAsync({
+      Image: MockImg,
+      document: {
+        createElement: tag => (tag === "video" ? new MockVideo() : {
+          setAttribute() {},
+          remove() {},
+          addEventListener() {},
+          removeEventListener() {},
+          style: { setProperty() {} },
+          classList: { add() {}, remove() {}, toggle() {}, contains: () => false }
+        })
+      },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        scheduled.set(id, { fn, delay, runAt: nowMs + delay });
+        return id;
+      },
+      clearTimeout: id => {
+        scheduled.delete(id);
+      },
+      canvas: {
+        ready: true,
+        get level() { return activeLevel; },
+        scene: { id: "scene-r5", levels: activeLevels },
+        dimensions: { size: 100, sceneX: 0, sceneY: 0 },
+        tokens: { placeables: [caster, target] }
+      },
+      game: {
+        user: { isGM: true },
+        modules: new Map([["rutz-diorama", rutzMod]]),
+        settings: {
+          settings: settingsMap,
+          get: () => true
+        }
+      }
+    }, async () => {
+      installDioramaRendererFxPatch(renderer);
+      try {
+        warmSceneActionSprites(view, { enabled: true });
+        for (const img of createdImages) img.onload?.();
+        const fxVideo = createdVideos.find(v => v.src === "fx-r5.webm");
+        assert.ok(fxVideo);
+        fxVideo.emit("loadeddata");
+        // 先完成一次 lvl-1 渲染初始化，与真实视图打开状态一致
+        renderer.render();
+
+        // 1a. P2-1（等待期间按 Y）：topDown 已设为 true、cam.pitch 仍在 35° 插值期，确认开播时必须拦截第二阶段并清理临时偏航
+        let resolveWaitTop = null;
+        fxVideo.nextPlayFactory = () => new Promise(resolve => { resolveWaitTop = resolve; });
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "俯视拦截" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.ok(getActiveUltimateTargetFxState());
+
+        renderer.setTopDownInterpolating(true);
+        assert.equal(isRendererFlatOrUnavailable(renderer), true, "topDown=true 应立即被判定为俯视不可用状态");
+        nowMs += 150;
+        resolveWaitTop?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        assert.equal(getActiveDioramaActionState("tok-t-r5"), null);
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(renderer.topDown, true);
+        assert.equal(renderer._yawBeforeTop, 0);
+
+        // 复位斜视相机
+        renderer.setTopDownInterpolating(false);
+        renderer.cam.pitch = 35;
+        renderer.camTarget = { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 };
+
+        // 1b. P2-1（阶段二运行中按 Y）：即便 cam.pitch 仍停在 35°，下一帧渲染查询立即停止目标特效、受击与舞台
+        fxVideo.nextPlayFactory = () => Promise.resolve();
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "俯视中止阶段二" }), true);
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.ok(getActiveUltimateTargetFxState());
+        assert.equal(getActiveDioramaActionState("tok-t-r5")?.tag, "ultimate-target-hit");
+
+        renderer.setTopDownInterpolating(true);
+        assert.deepEqual(buildUltimateTarget3DEffects(renderer, { size: 100, ox: 0, oy: 0 }, nowMs), []);
+        assert.equal(getActiveUltimateTargetFxState(), null, "进入俯视时已启动的目标特效必须立即停止");
+        assert.equal(getActiveDioramaActionState("tok-t-r5"), null, "进入俯视时持续受击必须停止");
+        assert.equal(isUltimateStageActive(), false, "进入俯视收尾后电影舞台必须关闭");
+        assert.equal(renderer._yawBeforeTop, 0);
+
+        // 复位到 lvl-1 斜视
+        renderer.setTopDownInterpolating(false);
+        renderer.cam.pitch = 35;
+        renderer.camTarget = { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 };
+
+        // 2a. P2-2（全改镜头）：同一场景复用 view 切换楼层且新楼层已重设全部镜头时，立即清理旧演出并保留新楼层镜头
+        let resolveStaleLevelPlay = null;
+        fxVideo.nextPlayFactory = () => new Promise(resolve => { resolveStaleLevelPlay = resolve; });
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "跨层绝招" }), true);
+        assert.equal(isUltimateStageActive(), true);
+        assert.equal(renderer.camTarget.yaw, 12);
+
+        // 进入阶段二等待 play() 期间切换同场景楼层 lvl-1 -> lvl-2，并设定新楼层镜头
+        nowMs += 210;
+        flushDueTimers(nowMs);
+        assert.ok(getActiveUltimateTargetFxState());
+
+        activeLevel = { id: "lvl-2" };
+        view._historyKey = "scene-r5|lvl-2";
+        renderer.camTarget = { x: 2, z: 3, zoom: 9, pitch: 35, yaw: 45 };
+        renderer.render();
+
+        assert.equal(isUltimateStageActive(), false, "同场景换楼层后旧电影舞台必须立即关闭");
+        assert.equal(getActiveUltimateTargetFxState(), null, "同场景换楼层后旧目标特效必须立即清理");
+        assert.equal(getActiveDioramaActionState("tok-c-r5"), null);
+        assert.equal(getActiveDioramaActionState("tok-t-r5"), null);
+        assert.deepEqual(renderer.camTarget, { x: 2, z: 3, zoom: 9, pitch: 35, yaw: 45 }, "不得把旧楼层保存的镜头还原并覆盖新楼层镜头");
+
+        // 换层前挂起的 play() 迟到兑现后，既不能重新启动阶段二，也不能改写新楼层镜头
+        resolveStaleLevelPlay?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(isUltimateStageActive(), false);
+        assert.equal(getActiveUltimateTargetFxState(), null);
+        assert.equal(getActiveDioramaActionState("tok-t-r5"), null);
+        assert.deepEqual(renderer.camTarget, { x: 2, z: 3, zoom: 9, pitch: 35, yaw: 45 });
+
+        // 2b. P2-2（沿用当前镜头）：真实 Rutz 同场景换层沿用当前镜头时，不得把绝招特写 zoom/pitch/yaw 留给新楼层
+        activeLevel = { id: "lvl-1" };
+        view._historyKey = "scene-r5|lvl-1";
+        renderer.camTarget = { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 };
+        fxVideo.nextPlayFactory = () => Promise.resolve();
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "沿用镜头换层" }), true);
+        assert.equal(renderer.camTarget.yaw, 12);
+        assert.equal(renderer.camTarget.pitch, 20);
+        assert.ok(renderer.camTarget.zoom < 7);
+
+        activeLevel = { id: "lvl-2" };
+        view._historyKey = "scene-r5|lvl-2";
+        // 不修改 renderer.camTarget，模拟 Rutz 同场景换层沿用当前相机
+        renderer.render();
+        assert.equal(isUltimateStageActive(), false);
+        assert.deepEqual(renderer.camTarget, { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 }, "未改动过的演出特写参数应在同场景换层时撤销");
+
+        // 2c. P2-2（部分更新镜头）：新楼层/玩家仅更新了 x/z，仍停在特写上的 zoom/pitch/yaw 应撤销，已更新的 x/z 保留
+        activeLevel = { id: "lvl-1" };
+        view._historyKey = "scene-r5|lvl-1";
+        renderer.camTarget = { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 };
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "部分改镜换层" }), true);
+        activeLevel = { id: "lvl-2" };
+        view._historyKey = "scene-r5|lvl-2";
+        renderer.camTarget.x = 2;
+        renderer.camTarget.z = 3;
+        renderer.setEffects([]);
+        assert.equal(isUltimateStageActive(), false);
+        assert.deepEqual(renderer.camTarget, { x: 2, z: 3, zoom: 7, pitch: 35, yaw: 0 });
+
+        // 2d. P2-2（玩家拖动后换层）：pointerdown 触发 userInteracted 后换层，保留拖动过的 x/z，同时撤销未改动的特写 zoom/pitch/yaw
+        activeLevel = { id: "lvl-1" };
+        view._historyKey = "scene-r5|lvl-1";
+        renderer.camTarget = { x: 8, z: 8, zoom: 7, pitch: 35, yaw: 0 };
+        assert.equal(handleDioramaUltimateEffect({ token: caster, targetTokens: [target], moveName: "拖动后换层" }), true);
+        canvasListeners.get("pointerdown")?.();
+        renderer.camTarget.x = 14;
+        renderer.camTarget.z = 11;
+
+        activeLevel = { id: "lvl-2" };
+        view._historyKey = "scene-r5|lvl-2";
+        renderer.render();
+        assert.equal(isUltimateStageActive(), false);
+        assert.deepEqual(renderer.camTarget, { x: 14, z: 11, zoom: 7, pitch: 35, yaw: 0 }, "玩家拖动后的位置应保留，未改动的特写参数仍应撤销");
+      } finally {
+        restoreDioramaRendererFxPatch(renderer);
+        cancelDioramaUltimateTakeovers({ restoreCamera: false });
+        stopUltimateStage({ restoreCamera: false });
+        stopDioramaHitEffects();
+        stopDioramaActionSprites({ disposePool: true });
+      }
+    });
+  } finally {
+    performance.now = origPerfNow;
   }
 });

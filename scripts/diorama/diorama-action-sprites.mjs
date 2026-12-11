@@ -36,9 +36,14 @@ export const ACTION_SHEET_GRID_MAX = 16;
 export const ACTION_SHEET_FPS_MIN = 1;
 export const ACTION_SHEET_FPS_MAX = 60;
 export const DEFAULT_SHEET_FPS = 12;
+export const ULTIMATE_TARGET_FX_SIZE_MIN = 0.8;
+export const ULTIMATE_TARGET_FX_SIZE_MAX = 8;
+export const DEFAULT_ULTIMATE_TARGET_FX_SIZE = 2.5;
+export const ULTIMATE_TARGET_FX_MODES = Object.freeze(["upright", "ground"]);
 
 const VIDEO_EXT_RE = /\.(webm|mp4|m4v|ogv)(\?|#|$)/i;
 const VALID_SLOTS = new Set(ACTION_SLOTS);
+const VALID_TARGET_FX_MODES = new Set(ULTIMATE_TARGET_FX_MODES);
 
 /** 活跃动作状态表：tokenId -> ActionState */
 const activeActions = new Map();
@@ -104,6 +109,65 @@ export function clampSheetFps(fps) {
   return Math.round(clamp(num, ACTION_SHEET_FPS_MIN, ACTION_SHEET_FPS_MAX));
 }
 
+/** 夹紧绝招目标位 3D 特效尺寸（格）。 */
+export function clampUltimateTargetFxSize(size) {
+  const num = Number(size);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_ULTIMATE_TARGET_FX_SIZE;
+  return Math.round(clamp(num, ULTIMATE_TARGET_FX_SIZE_MIN, ULTIMATE_TARGET_FX_SIZE_MAX) * 100) / 100;
+}
+
+/** 创建绝招目标位 3D 特效默认配置。 */
+export function createDefaultUltimateTargetFx() {
+  return {
+    enabled: false,
+    src: "",
+    mode: "upright",
+    size: DEFAULT_ULTIMATE_TARGET_FX_SIZE,
+    start: 0,
+    end: 0,
+    rate: 1,
+    duration: 0,
+    cols: 1,
+    rows: 1,
+    frames: 0,
+    fps: DEFAULT_SHEET_FPS,
+    blend: "normal",
+    additive: false
+  };
+}
+
+/** 规范化绝招目标位 3D 特效配置，缺失或非法字段回退默认值（旧版未含 `blend` 的存档自动回退为 `"normal"`）。 */
+export function normalizeUltimateTargetFx(raw) {
+  const src = typeof raw?.src === "string" ? raw.src.trim() : "";
+  const mode = VALID_TARGET_FX_MODES.has(raw?.mode) ? raw.mode : "upright";
+  const start = clampActionTime(raw?.start);
+  const rawEnd = clampActionTime(raw?.end);
+  const end = rawEnd > start ? rawEnd : 0;
+  const cols = clampSheetGrid(raw?.cols);
+  const rows = clampSheetGrid(raw?.rows);
+  const maxCells = cols * rows;
+  const rawFrames = Math.round(Number(raw?.frames) || 0);
+  const frames = rawFrames >= 1 && rawFrames < maxCells ? rawFrames : 0;
+  const blend = raw?.blend === "additive" ? "additive" : "normal";
+  const additive = blend === "additive";
+  return {
+    enabled: Boolean(raw?.enabled),
+    src,
+    mode,
+    size: clampUltimateTargetFxSize(raw?.size),
+    start,
+    end,
+    rate: clampActionRate(raw?.rate),
+    duration: clampActionDuration(raw?.duration),
+    cols,
+    rows,
+    frames,
+    fps: clampSheetFps(raw?.fps),
+    blend,
+    additive
+  };
+}
+
 function createDefaultActionSlot() {
   return {
     src: "",
@@ -164,6 +228,8 @@ export function createEmptyActionSprites() {
   return {
     version: 1,
     idle: createDefaultIdlePlayback(),
+    attackOnDamage: false,
+    ultimateTargetFx: createDefaultUltimateTargetFx(),
     slots: {
       attack: createDefaultActionSlot(),
       cast: createDefaultActionSlot(),
@@ -191,10 +257,12 @@ export function normalizeActionSlot(raw) {
   return { src, scale, start, end, rate, duration, cols, rows, frames, fps };
 }
 
-/** 规范化完整的 `actionSprites` 旗标对象，确保待机控制与四个战斗槽位齐全且数值合法。 */
+/** 规范化完整的 `actionSprites` 旗标对象，确保待机控制、联动配置与四个战斗槽位齐全且数值合法。 */
 export function normalizeActionSprites(raw) {
   const result = createEmptyActionSprites();
   result.idle = normalizeIdlePlayback(raw?.idle);
+  result.attackOnDamage = Boolean(raw?.attackOnDamage);
+  result.ultimateTargetFx = normalizeUltimateTargetFx(raw?.ultimateTargetFx);
   const slots = raw?.slots;
   if (!slots || typeof slots !== "object") return result;
   for (const key of ACTION_SLOTS) {
@@ -348,9 +416,14 @@ function hasExplicitOwnRutzStandingMedia(doc) {
   return typeof rawLegacy === "string" && rawLegacy.trim().length > 0;
 }
 
-/** 判断原始 `actionSprites` 对象是否配置了至少一个非空媒体路径或待机参数。 */
+/** 判断原始 `actionSprites` 对象是否配置了至少一个有效动作、待机控制或联动开关。 */
 export function hasAnyConfiguredSlot(raw) {
-  return hasCustomIdlePlayback(raw?.idle) || hasAnyConfiguredActionSlot(raw);
+  const targetFx = raw?.ultimateTargetFx;
+  const hasTargetFx = Boolean(targetFx?.enabled && typeof targetFx?.src === "string" && targetFx.src.trim());
+  return hasCustomIdlePlayback(raw?.idle)
+    || Boolean(raw?.attackOnDamage)
+    || hasTargetFx
+    || hasAnyConfiguredActionSlot(raw);
 }
 
 function hasExplicitActionSpritesConfig(raw) {
@@ -359,12 +432,20 @@ function hasExplicitActionSpritesConfig(raw) {
     && typeof raw === "object"
     && (Number(raw.version) >= 1
       || (raw.slots && typeof raw.slots === "object")
-      || (raw.idle && typeof raw.idle === "object"))
+      || (raw.idle && typeof raw.idle === "object")
+      || typeof raw.attackOnDamage === "boolean"
+      || (raw.ultimateTargetFx && typeof raw.ultimateTargetFx === "object"))
   );
 }
 
 function hasExplicitActionSlotsConfig(raw) {
-  return Boolean(raw && typeof raw === "object" && raw.slots && typeof raw.slots === "object");
+  return Boolean(
+    raw
+    && typeof raw === "object"
+    && ((raw.slots && typeof raw.slots === "object")
+      || typeof raw.attackOnDamage === "boolean"
+      || (raw.ultimateTargetFx && typeof raw.ultimateTargetFx === "object"))
+  );
 }
 
 /**
@@ -392,6 +473,7 @@ export function resolveActionSpritesForDoc(doc, { gameActors = globalThis.game?.
         }
         if (hasExplicitActionSpritesConfig(protoRaw)) {
           const slotsRaw = hasExplicitActionSlotsConfig(protoRaw) ? protoRaw : ownRaw;
+          const normalizedSlots = normalizeActionSprites(slotsRaw);
           const useOwnIdle = hasCustomIdlePlayback(ownRaw?.idle) || hasExplicitOwnRutzStandingMedia(doc);
           const idleRaw = useOwnIdle
             ? ownRaw?.idle
@@ -399,7 +481,9 @@ export function resolveActionSpritesForDoc(doc, { gameActors = globalThis.game?.
           return {
             version: 1,
             idle: normalizeIdlePlayback(idleRaw),
-            slots: normalizeActionSprites(slotsRaw).slots
+            attackOnDamage: normalizedSlots.attackOnDamage,
+            ultimateTargetFx: normalizedSlots.ultimateTargetFx,
+            slots: normalizedSlots.slots
           };
         }
       }
@@ -508,7 +592,7 @@ export function canOverrideAction(currentState, nextSlot, now = performance.now(
 /** 判断渲染器是否处于俯视模式或禁用立牌动作的状态。 */
 export function isRendererFlatOrUnavailable(renderer) {
   if (!renderer) return true;
-  if (renderer.flatTokens === true) return true;
+  if (renderer.topDown === true || renderer.flatTokens === true) return true;
   const pitch = Number(renderer.cam?.pitch);
   return Number.isFinite(pitch) && pitch >= 80;
 }
@@ -621,16 +705,64 @@ export function computeTargetWorldDirection(casterToken, targetTokens = []) {
 }
 
 /**
+ * 解析世界方向 `(dirX, dirZ)` 在相机水平右轴上的屏幕朝向：
+ * 返回 `1`（朝右）、`-1`（朝左），正前后（`|dotRight| <= 0.05`）或参数无效时返回 `0`。
+ */
+function resolveTargetScreenSide(dirX, dirZ, camRight) {
+  if (!Array.isArray(camRight) || camRight.length < 3) return 0;
+  const dotRight = dirX * (Number(camRight[0]) || 0) + dirZ * (Number(camRight[2]) || 0);
+  if (Math.abs(dotRight) <= 0.05) return 0;
+  return dotRight >= 0 ? 1 : -1;
+}
+
+/**
  * 将世界方向向量投影到相机右轴 `camRight`，计算自动面向目标后的 `L.flip`。
  * 当待机图声明了朝向（`t.facing` 为 `1` 或 `-1`）且目标在屏幕左右有明显分量时翻转；
  * 若 `t.facing === 0`（无方向性立牌）或目标几乎正对镜头前后，则保持原 `currentFlip`。
  */
 export function computeFacingFlip(currentFlip, tFacing, dirX, dirZ, camRight) {
   const facing = Math.sign(Number(tFacing) || 0);
-  if (!facing || !Array.isArray(camRight) || camRight.length < 3) return currentFlip;
-  const dotRight = dirX * (Number(camRight[0]) || 0) + dirZ * (Number(camRight[2]) || 0);
-  if (Math.abs(dotRight) <= 0.05) return currentFlip;
-  return (dotRight >= 0 ? 1 : -1) * facing;
+  if (!facing) return currentFlip;
+  const screenSide = resolveTargetScreenSide(dirX, dirZ, camRight);
+  if (!screenSide) return currentFlip;
+  return screenSide * facing;
+}
+
+/**
+ * 将动作面向目标时的屏幕朝向同步回写到 Rutz 渲染器的本地朝向缓存 `_faces`。
+ * 这样动作播放结束切回待机立牌时仍会保持面向目标，同时对齐 Rutz 的 `F` 手动翻转与移动转向语义；
+ * 若 Rutz 私有 `_faces` 映射缺失或条目为残影/无方向立牌，则静默降级返回 `false`。
+ * @param {object} renderer - Rutz 渲染器实例
+ * @param {object} t - Rutz 渲染 Token 数据（含 `id`、`facing`、`flip`、`x`、`z`）
+ * @param {number} screenSide - 目标屏幕左右方向（`1` 右 / `-1` 左）
+ * @returns {boolean} 是否成功同步
+ */
+export function syncRendererTokenFacing(renderer, t, screenSide) {
+  const side = Math.sign(Number(screenSide) || 0);
+  const facing = Math.sign(Number(t?.facing) || 0);
+  if (!side || !facing || !renderer || !t) return false;
+  const id = String(t.id ?? "");
+  if (!id || id.endsWith("#ghost") || id.endsWith("#start")) return false;
+  const faces = renderer._faces;
+  if (!(faces instanceof Map)) return false;
+
+  const flipSeen = Boolean(t.flip);
+  const existing = faces.get(id);
+  if (existing && typeof existing === "object") {
+    existing.face = side;
+    existing.flipSeen = flipSeen;
+    if (Number.isFinite(renderer.frameNo)) existing.seen = renderer.frameNo;
+    return true;
+  }
+  if (!Number.isFinite(t.x) || !Number.isFinite(t.z)) return false;
+  faces.set(id, {
+    x: t.x,
+    z: t.z,
+    face: side,
+    flipSeen,
+    seen: Number.isFinite(renderer.frameNo) ? renderer.frameNo : 0
+  });
+  return true;
 }
 
 /**
@@ -822,7 +954,7 @@ function startVideoPlayback(entry, state) {
   state.clipEffectiveEnd = timing?.hasCustomEnd ? timing.effectiveEnd : 0;
 
   try {
-    video.loop = false;
+    video.loop = Boolean(state.loopMedia);
     video.playbackRate = clip.rate;
     if (Math.abs((Number(video.currentTime) || 0) - targetStart) > 0.03 || targetStart === 0) {
       video.currentTime = targetStart;
@@ -854,8 +986,8 @@ function startVideoPlayback(entry, state) {
     finishActionState(state, "play-failed");
     return null;
   }
-  // 取得视频实际时长或裁剪区间后从当前开播时刻重算截止时间，同步横幅时长
-  if ((Number.isFinite(video.duration) && video.duration > 0) || timing) {
+  // 取得视频实际时长或裁剪区间后从当前开播时刻重算截止时间（外部指定持续时长时不覆盖）
+  if (!(state.durationOverrideMs > 0) && ((Number.isFinite(video.duration) && video.duration > 0) || timing)) {
     const playStartAt = performance.now();
     const nextMax = computeVideoFallbackTimeoutMs(video.duration, state.slot, clip);
     state.duration = nextMax;
@@ -989,6 +1121,11 @@ function ensureMediaEntry(gl, tokenId, slot, src, { isSheet = false, startTime =
       if (entry.disposed || !entry.activeActionId) return;
       const cur = activeActions.get(tokenId);
       if (cur && cur.actionId === entry.activeActionId) {
+        if (cur.loopMedia && !isActionExpired(cur)) {
+          seekVideoSafely(v, cur.clip?.start ?? entry.defaultStartTime ?? 0);
+          v.play?.().catch?.(() => {});
+          return;
+        }
         finishActionState(cur, "ended");
       }
     });
@@ -1398,6 +1535,7 @@ export function warmSceneActionSprites(view, { enabled = true } = {}) {
   const placeables = globalThis.canvas?.tokens?.placeables ?? [];
   const activeKeys = new Set();
   const activeIdleKeys = new Set();
+  const activeTargetFxSrcs = new Set();
   let warmed = 0;
 
   for (const token of placeables) {
@@ -1420,6 +1558,11 @@ export function warmSceneActionSprites(view, { enabled = true } = {}) {
       if (entry && !entry.failed) warmed++;
     }
 
+    if (resolved.ultimateTargetFx?.enabled && resolved.ultimateTargetFx.src) {
+      activeTargetFxSrcs.add(resolved.ultimateTargetFx.src);
+      const tfEntry = ensureTargetFxMediaEntry(resolved.ultimateTargetFx.src, { startTime: resolved.ultimateTargetFx.start });
+      if (tfEntry && !tfEntry.failed) warmed++;
+    }
     const { standingSrc } = resolveRutzStandingMedia(doc);
     if (standingSrc && hasCustomIdlePlayback(resolved.idle, standingSrc)) {
       const isVid = isVideoActionSrc(standingSrc);
@@ -1448,6 +1591,12 @@ export function warmSceneActionSprites(view, { enabled = true } = {}) {
         disposeMediaEntry(gl, entry);
         idlePool.delete(key);
       }
+    }
+  }
+  for (const [src, entry] of targetFxMediaCache) {
+    if ((!activeTargetFxSrcs.has(src) || entry.failed) && entry.activeFxId === 0 && activeUltimateTargetFx?.entry !== entry) {
+      disposeTargetFxMediaEntry(entry);
+      targetFxMediaCache.delete(src);
     }
   }
   if (Number.isFinite(view.renderer.version)) view.renderer.version++;
@@ -1482,13 +1631,52 @@ export function stopDioramaActionSlot(slot) {
   }
 }
 
+/** 延长带有指定标签的活跃动作持续时间（用于绝招二阶段目标特效同步持续受击）。 */
+export function extendTaggedDioramaActions(tag, nextDurationMs, { now = performance.now() } = {}) {
+  const cleanTag = String(tag || "");
+  if (!cleanTag) return 0;
+  const safeDur = Math.max(120, Math.round(Number(nextDurationMs) || 0));
+  let updated = 0;
+  for (const state of [...activeActions.values()]) {
+    if (state.tag !== cleanTag || state.ended) continue;
+    state.durationOverrideMs = safeDur;
+    state.duration = Math.max(safeDur, Math.round(now - state.startedAt + safeDur));
+    state.deadlineAt = now + safeDur;
+    if (state.timeoutId) globalThis.clearTimeout?.(state.timeoutId);
+    state.timeoutId = globalThis.setTimeout?.(() => {
+      finishActionState(state, "timeout");
+    }, Math.max(16, safeDur)) ?? 0;
+    updated++;
+  }
+  if (updated > 0) wakeView();
+  return updated;
+}
+
+/** 停止并结束带有指定标签的活跃动作。 */
+export function stopTaggedDioramaActions(tag, reason = "stopped") {
+  const cleanTag = String(tag || "");
+  if (!cleanTag) return 0;
+  let stopped = 0;
+  for (const state of [...activeActions.values()]) {
+    if (state.tag === cleanTag && !state.ended) {
+      finishActionState(state, reason);
+      stopped++;
+    }
+  }
+  return stopped;
+}
+
 /** 停止全部活跃动作并释放当前 GL 池中的战斗与待机视频纹理。 */
 export function stopDioramaActionSprites({ disposePool = false } = {}) {
   for (const state of [...activeActions.values()]) {
     finishActionState(state, "stopped");
   }
   activeActions.clear();
+  stopUltimateTargetFx("stopped");
   pauseDioramaIdleVideos(boundView?.renderer);
+  if (disposePool) {
+    disposeTargetFxMediaCache();
+  }
   if (disposePool && boundView?.renderer?.gl) {
     const gl = boundView.renderer.gl;
     const pool = mediaPoolsByGl.get(gl);
@@ -1531,6 +1719,9 @@ export function triggerDioramaAction({
   photosafe = false,
   enabled = true,
   allowDefaultLunge = true,
+  durationOverrideMs = 0,
+  loopMedia = false,
+  tag = "",
   onFinish = null,
   onDurationChange = null,
   now = performance.now()
@@ -1578,11 +1769,14 @@ export function triggerDioramaAction({
       return { started: false, hasMedia: false, duration: 0, reason: "media-failed" };
     }
     if (current) finishActionState(current, "overridden");
-    const duration = isVideo
-      ? computeVideoFallbackTimeoutMs(entry?.video?.duration, slot, clip)
-      : (sheetMetrics
-        ? sheetMetrics.durationMs
-        : resolveStaticImageDurationMs(slot, slotConfig));
+    const overrideMs = Number(durationOverrideMs) > 0 ? Math.max(120, Math.round(Number(durationOverrideMs))) : 0;
+    const duration = overrideMs > 0
+      ? overrideMs
+      : (isVideo
+        ? computeVideoFallbackTimeoutMs(entry?.video?.duration, slot, clip)
+        : (sheetMetrics
+          ? sheetMetrics.durationMs
+          : resolveStaticImageDurationMs(slot, slotConfig)));
     const actionId = ++actionSeq;
     const state = {
       actionId,
@@ -1592,6 +1786,9 @@ export function triggerDioramaAction({
       moveName: String(moveName || ""),
       scale: slotConfig.scale,
       isVideo,
+      loopMedia: Boolean(loopMedia),
+      durationOverrideMs: overrideMs,
+      tag: String(tag || ""),
       clip,
       clipEffectiveEnd: clip && clip.end > clip.start ? clip.end : 0,
       sheet: sheetMetrics,
@@ -1634,6 +1831,7 @@ export function triggerDioramaAction({
     return {
       started: true,
       hasMedia: true,
+      isVideo,
       lungeOnly: false,
       duration: state.duration,
       playPromise,
@@ -1652,6 +1850,9 @@ export function triggerDioramaAction({
       moveName: String(moveName || ""),
       scale: 1,
       isVideo: false,
+      loopMedia: false,
+      durationOverrideMs: 0,
+      tag: String(tag || ""),
       hasMedia: false,
       lungeOnly: true,
       entry: null,
@@ -1671,7 +1872,7 @@ export function triggerDioramaAction({
       finishActionState(state, "timeout");
     }, duration) ?? 0;
     wakeView(activeView);
-    return { started: true, hasMedia: false, lungeOnly: true, duration };
+    return { started: true, hasMedia: false, isVideo: false, lungeOnly: true, duration };
   }
 
   return { started: false, hasMedia: false, duration: 0, reason: "no-media" };
@@ -1872,9 +2073,26 @@ export function applyActionSpritesToStandeeLayout(
 
       const progress = clamp((now - state.startedAt) / Math.max(1, state.duration), 0, 1);
 
-      // 1. 出招方向自动朝向目标（仅当待机图声明了朝向且方向不在前后正中线）
+      // 1. 出招方向自动朝向目标（仅当待机图声明了朝向且方向不在前后正中线），并同步持久朝向；
+      //    若动作播放中途玩家按 F 手动翻转（t.flip 变化），保留 Rutz 已翻转的朝向且不再覆写 _faces.flipSeen
       if (state.hasDir) {
-        L.flip = computeFacingFlip(L.flip, t.facing, state.dirX, state.dirZ, camRight);
+        const screenSide = resolveTargetScreenSide(state.dirX, state.dirZ, camRight);
+        if (screenSide) {
+          const curFlipFlag = Boolean(t.flip);
+          if (!state.facingSynced) {
+            state.facingSynced = true;
+            state.syncedFlipFlag = curFlipFlag;
+            state.syncedScreenSide = screenSide;
+            L.flip = computeFacingFlip(L.flip, t.facing, state.dirX, state.dirZ, camRight);
+            syncRendererTokenFacing(renderer, t, screenSide);
+          } else if (curFlipFlag === state.syncedFlipFlag) {
+            L.flip = computeFacingFlip(L.flip, t.facing, state.dirX, state.dirZ, camRight);
+            if (screenSide !== state.syncedScreenSide) {
+              state.syncedScreenSide = screenSide;
+              syncRendererTokenFacing(renderer, t, screenSide);
+            }
+          }
+        }
       }
 
       // 2. 替换动作图/视频/雪碧图（首帧未就绪时保留自定义待机立牌，防止闪烁或露出整张雪碧图）
@@ -1884,11 +2102,16 @@ export function applyActionSpritesToStandeeLayout(
           const clipStart = state.clip?.start ?? 0;
           const clipEndTol = computeClipEndLeadSec(clipStart, state.clipEffectiveEnd, 0.012);
           if (video && state.clipEffectiveEnd > 0 && video.currentTime >= state.clipEffectiveEnd - clipEndTol) {
-            finishActionState(state, "clip-ended");
-            if (idleEnabled && applyIdleStandeeToLayoutEntry(renderer, gl, L, t, now)) {
-              anyIdleAnim = true;
+            if (state.loopMedia) {
+              seekVideoSafely(video, clipStart);
+              if (video.paused) video.play?.().catch?.(() => {});
+            } else {
+              finishActionState(state, "clip-ended");
+              if (idleEnabled && applyIdleStandeeToLayoutEntry(renderer, gl, L, t, now)) {
+                anyIdleAnim = true;
+              }
+              continue;
             }
-            continue;
           }
           refreshVideoTextureIfNeeded(gl, state.entry);
         }
@@ -1901,7 +2124,10 @@ export function applyActionSpritesToStandeeLayout(
         };
         if (state.sheet) {
           const elapsedSec = Math.max(0, (now - state.startedAt) / 1000);
-          const frameIndex = Math.min(state.sheet.frameCount - 1, Math.floor(elapsedSec * state.sheet.fps));
+          const rawIndex = Math.floor(elapsedSec * state.sheet.fps);
+          const frameIndex = state.loopMedia
+            ? rawIndex % state.sheet.frameCount
+            : Math.min(state.sheet.frameCount - 1, rawIndex);
           L.uv = computeSpriteSheetFrameUv(frameIndex, state.sheet.cols, state.sheet.rows, state.entry.w, state.entry.h);
           const frameW = state.entry.w / state.sheet.cols;
           const frameH = state.entry.h / state.sheet.rows;
@@ -1972,4 +2198,598 @@ export function applyActionSpritesToStandeeLayout(
 /** 测试或外部状态查询辅助：读取某 Token 当前活跃动作快照。 */
 export function getActiveDioramaActionState(tokenId) {
   return activeActions.get(String(tokenId ?? "")) ?? null;
+}
+
+/* -------------------------------------------- */
+/*  绝招目标位 3D 特效媒体池与生命周期           */
+/* -------------------------------------------- */
+
+const targetFxMediaCache = new Map();
+let activeUltimateTargetFx = null;
+let targetFxSeq = 0;
+
+function settleTargetFxWaiters(entry, ok) {
+  const waiters = entry?.waiters;
+  if (!Array.isArray(waiters) || waiters.length === 0) return;
+  const list = waiters.splice(0);
+  for (const finish of list) {
+    try {
+      finish(ok);
+    } catch {
+      // 忽略单个等待者异常
+    }
+  }
+}
+
+function disposeTargetFxMediaEntry(entry) {
+  if (!entry) return;
+  entry.disposed = true;
+  settleTargetFxWaiters(entry, false);
+  if (entry.video) {
+    try {
+      entry.video.pause?.();
+      entry.video.removeAttribute?.("src");
+      entry.video.load?.();
+    } catch {
+      // 忽略卸载清理异常
+    }
+    entry.video = null;
+  }
+  if (entry.img) {
+    entry.img.onload = null;
+    entry.img.onerror = null;
+    entry.img = null;
+  }
+  entry.ready = false;
+}
+
+function disposeTargetFxMediaCache() {
+  for (const entry of targetFxMediaCache.values()) {
+    disposeTargetFxMediaEntry(entry);
+  }
+  targetFxMediaCache.clear();
+}
+
+function finishUltimateTargetFx(reason = "ended") {
+  const state = activeUltimateTargetFx;
+  if (!state || state.ended) return false;
+  state.ended = true;
+  activeUltimateTargetFx = null;
+  if (state.timeoutId) {
+    globalThis.clearTimeout?.(state.timeoutId);
+    state.timeoutId = 0;
+  }
+  const vid = state.entry?.video;
+  if (vid && state.entry?.activeFxId === state.fxId) {
+    state.entry.activeFxId = 0;
+    try {
+      if (!vid.paused) vid.pause?.();
+      seekVideoSafely(vid, state.entry.defaultStartTime);
+    } catch {
+      // 忽略视频暂停或复位异常
+    }
+  }
+  if (typeof state.onFinish === "function") {
+    try {
+      state.onFinish(reason);
+    } catch (error) {
+      console.warn(`${MODULE_ID} | 绝招目标特效结束回调异常。`, error);
+    }
+  }
+  wakeView();
+  return true;
+}
+
+function armTargetFxPlaybackClock(state, durationMs, now = performance.now()) {
+  if (!state || state.ended) return;
+  const nextMax = Math.max(16, Math.round(Number(durationMs) || state.duration || 1800));
+  state.startedAt = now;
+  state.duration = nextMax;
+  state.deadlineAt = now + nextMax;
+  if (state.timeoutId) {
+    globalThis.clearTimeout?.(state.timeoutId);
+    state.timeoutId = 0;
+  }
+  state.timeoutId = globalThis.setTimeout?.(() => {
+    if (activeUltimateTargetFx === state) finishUltimateTargetFx("timeout");
+  }, nextMax) ?? 0;
+}
+
+function startTargetFxVideoPlayback(entry, state) {
+  const video = entry?.video;
+  if (!video || entry.disposed || state.ended) return null;
+  entry.activeFxId = state.fxId;
+  const clip = state.clip ?? { start: 0, end: 0, rate: 1 };
+  const timing = computeVideoClipTiming(video.duration, clip);
+  const targetStart = timing ? timing.effectiveStart : clip.start;
+  state.clipEffectiveEnd = timing?.hasCustomEnd ? timing.effectiveEnd : 0;
+
+  try {
+    video.loop = false;
+    video.playbackRate = clip.rate;
+    if (Math.abs((Number(video.currentTime) || 0) - targetStart) > 0.03 || targetStart === 0) {
+      video.currentTime = targetStart;
+    }
+  } catch {
+    // 部分流媒体刚就绪时暂不允许设置 currentTime
+  }
+
+  const hasKnownDuration = (Number.isFinite(video.duration) && video.duration > 0) || Boolean(timing);
+  const nextMax = hasKnownDuration
+    ? computeVideoFallbackTimeoutMs(video.duration, "ultimate", clip)
+    : state.duration;
+  state.duration = nextMax;
+
+  let playPromise = null;
+  try {
+    const rawPlay = video.play?.();
+    if (rawPlay && typeof rawPlay.then === "function") {
+      state.playConfirmed = false;
+      if (state.timeoutId) {
+        globalThis.clearTimeout?.(state.timeoutId);
+        state.timeoutId = 0;
+      }
+      // 等待 play() 兑现期间由外部 1200ms 确认窗口兜底，避免短视频在开播前过期
+      state.deadlineAt = Infinity;
+      playPromise = Promise.resolve(rawPlay).then(
+        () => {
+          if (state.ended) {
+            if (entry.activeFxId === 0 || entry.activeFxId === state.fxId) {
+              try { if (!video.paused) video.pause?.(); } catch { /* 忽略 */ }
+            }
+            return false;
+          }
+          state.playConfirmed = true;
+          armTargetFxPlaybackClock(state, nextMax, performance.now());
+          wakeView();
+          return true;
+        },
+        () => {
+          if (!state.ended) finishUltimateTargetFx("play-failed");
+          return false;
+        }
+      );
+    } else {
+      state.playConfirmed = true;
+      armTargetFxPlaybackClock(state, nextMax, performance.now());
+      if (hasKnownDuration && typeof state.onDurationChange === "function") {
+        try {
+          state.onDurationChange(nextMax);
+        } catch (error) {
+          console.warn(`${MODULE_ID} | 绝招目标特效时长同步异常。`, error);
+        }
+      }
+    }
+  } catch {
+    finishUltimateTargetFx("play-failed");
+    return null;
+  }
+
+  return playPromise;
+}
+
+function ensureTargetFxMediaEntry(src, { startTime = 0 } = {}) {
+  const cleanSrc = typeof src === "string" ? src.trim() : "";
+  if (!cleanSrc) return null;
+  const nextStart = clampActionTime(startTime);
+  const existing = targetFxMediaCache.get(cleanSrc);
+  if (existing && !existing.disposed) {
+    if (existing.failed && existing.activeFxId === 0 && activeUltimateTargetFx?.entry !== existing) {
+      disposeTargetFxMediaEntry(existing);
+      targetFxMediaCache.delete(cleanSrc);
+    } else {
+      if (existing.defaultStartTime !== nextStart) {
+        existing.defaultStartTime = nextStart;
+        if (existing.isVideo && existing.video && existing.activeFxId === 0 && existing.video.paused) {
+          seekVideoSafely(existing.video, nextStart);
+        }
+      }
+      return existing;
+    }
+  }
+
+  const isVideo = isVideoActionSrc(cleanSrc);
+  const entry = {
+    src: cleanSrc,
+    isVideo,
+    defaultStartTime: isVideo ? nextStart : 0,
+    w: 128,
+    h: 128,
+    ready: false,
+    failed: false,
+    disposed: false,
+    video: null,
+    img: null,
+    waiters: [],
+    activeFxId: 0
+  };
+  targetFxMediaCache.set(cleanSrc, entry);
+
+  if (typeof globalThis.document?.createElement !== "function" && (!isVideo && typeof globalThis.Image !== "function")) {
+    return entry;
+  }
+
+  if (isVideo) {
+    if (typeof globalThis.document?.createElement !== "function") return entry;
+    const v = globalThis.document.createElement("video");
+    Object.assign(v, {
+      muted: true,
+      loop: false,
+      playsInline: true,
+      preload: "auto",
+      crossOrigin: "anonymous"
+    });
+    entry.video = v;
+    v.addEventListener?.("loadeddata", () => {
+      if (entry.disposed) return;
+      entry.w = Math.max(1, v.videoWidth || 128);
+      entry.h = Math.max(1, v.videoHeight || 128);
+      entry.ready = true;
+      settleTargetFxWaiters(entry, true);
+      const cur = activeUltimateTargetFx;
+      if (cur && cur.entry === entry && !cur.ended) {
+        startTargetFxVideoPlayback(entry, cur);
+      } else {
+        try {
+          v.pause?.();
+          seekVideoSafely(v, entry.defaultStartTime);
+        } catch {
+          // 忽略复位异常
+        }
+      }
+      wakeView();
+    }, { once: true });
+    v.addEventListener?.("ended", () => {
+      if (entry.disposed) return;
+      const cur = activeUltimateTargetFx;
+      if (cur && cur.entry === entry && cur.fxId === entry.activeFxId) {
+        finishUltimateTargetFx("ended");
+      }
+    });
+    v.addEventListener?.("error", () => {
+      entry.failed = true;
+      settleTargetFxWaiters(entry, false);
+      const cur = activeUltimateTargetFx;
+      if (cur && cur.entry === entry) {
+        finishUltimateTargetFx("error");
+      }
+    }, { once: true });
+    v.src = cleanSrc;
+  } else if (typeof globalThis.Image === "function") {
+    const img = new globalThis.Image();
+    entry.img = img;
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (entry.disposed) return;
+      entry.w = Math.max(1, img.naturalWidth || img.width || 128);
+      entry.h = Math.max(1, img.naturalHeight || img.height || 128);
+      entry.ready = true;
+      settleTargetFxWaiters(entry, true);
+      wakeView();
+    };
+    img.onerror = () => {
+      entry.failed = true;
+      settleTargetFxWaiters(entry, false);
+      const cur = activeUltimateTargetFx;
+      if (cur && cur.entry === entry) {
+        finishUltimateTargetFx("error");
+      }
+    };
+    img.src = cleanSrc;
+  }
+
+  return entry;
+}
+
+function isUltimateTargetVisible(tok, { isGM = globalThis.game?.user?.isGM === true, renderer = null } = {}) {
+  if (!tok || tok.destroyed) return false;
+  if (tok.visible === false && !isGM) return false;
+  return !isTokenBlockedForAction(tok, { isGM, renderer });
+}
+
+/** 筛选当前场景与楼层内可被绝招目标特效聚焦的合法受击 Token 列表（排除施法者与不可见/跨楼层目标）。 */
+export function filterValidUltimateTargets(casterToken, targetTokens, renderer = boundView?.renderer) {
+  if (!Array.isArray(targetTokens) || targetTokens.length === 0) return [];
+  const casterId = String(casterToken?.document?.id ?? casterToken?.id ?? "");
+  const isGM = globalThis.game?.user?.isGM === true;
+  const seen = new Set();
+  const out = [];
+  for (const tok of targetTokens) {
+    if (!isUltimateTargetVisible(tok, { isGM, renderer })) continue;
+    const tokId = String(tok.document?.id ?? tok.id ?? "");
+    if (!tokId || (casterId && tokId === casterId) || seen.has(tokId)) continue;
+    seen.add(tokId);
+    out.push(tok);
+  }
+  return out;
+}
+
+function resolveTargetFxConfigInput(docOrConfig) {
+  if (!docOrConfig) return null;
+  if (docOrConfig.ultimateTargetFx) return normalizeUltimateTargetFx(docOrConfig.ultimateTargetFx);
+  if (docOrConfig.src !== undefined && docOrConfig.mode !== undefined) return normalizeUltimateTargetFx(docOrConfig);
+  return resolveActionSpritesForDoc(docOrConfig).ultimateTargetFx;
+}
+
+/** 预热绝招配置中的目标位 3D 特效媒体（供绝招阶段一提前缓冲视频/贴图）。 */
+export function warmUltimateTargetFxMedia(docOrConfig) {
+  const cfg = resolveTargetFxConfigInput(docOrConfig);
+  if (!cfg?.enabled || !cfg.src) return null;
+  return ensureTargetFxMediaEntry(cfg.src, { startTime: cfg.start });
+}
+
+/** 等待绝招阶段二目标特效媒体就绪（已就绪/无宿主DOM同步返回 `true`，失败同步返回 `false`）。 */
+export function ensureUltimateTargetFxMediaReady(docOrConfig, timeoutMs = 1200) {
+  const cfg = resolveTargetFxConfigInput(docOrConfig);
+  if (!cfg?.enabled || !cfg.src) return false;
+  const entry = ensureTargetFxMediaEntry(cfg.src, { startTime: cfg.start });
+  if (!entry || entry.failed || entry.disposed) return false;
+  if (entry.ready || (!entry.video && !entry.img)) return true;
+
+  return new Promise(resolve => {
+    let settled = false;
+    let timer = 0;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      if (timer) globalThis.clearTimeout?.(timer);
+      const idx = entry.waiters.indexOf(finish);
+      if (idx >= 0) entry.waiters.splice(idx, 1);
+      resolve(Boolean(ok && entry.ready && !entry.failed && !entry.disposed));
+    };
+    entry.waiters.push(finish);
+    timer = globalThis.setTimeout?.(() => finish(false), Math.max(100, timeoutMs)) ?? 0;
+  });
+}
+
+/**
+ * 启动绝招阶段二：在所有有效目标位置播放在地或竖立的 3D 特效。
+ * @returns {{ started: boolean, duration: number, getDuration?: Function, playPromise?: Promise<boolean>|null, reason?: string, cancel?: Function }}
+ */
+export function startUltimateTargetFx({
+  view = null,
+  config = null,
+  targetTokens = [],
+  photosafe = false,
+  onFinish = null,
+  onDurationChange = null,
+  now = performance.now()
+} = {}) {
+  const activeView = view ?? boundView;
+  if (activeView) boundView = activeView;
+  const renderer = activeView?.renderer ?? null;
+  if (isRendererFlatOrUnavailable(renderer)) {
+    return { started: false, duration: 0, reason: "flat-or-unavailable" };
+  }
+
+  const cfg = normalizeUltimateTargetFx(config);
+  if (!cfg.enabled || !cfg.src) {
+    return { started: false, duration: 0, reason: "disabled" };
+  }
+
+  const targets = Array.isArray(targetTokens) ? targetTokens.filter(tok => tok && !tok.destroyed) : [];
+  if (targets.length === 0) {
+    return { started: false, duration: 0, reason: "no-targets" };
+  }
+
+  const entry = ensureTargetFxMediaEntry(cfg.src, { startTime: cfg.start });
+  if (!entry || entry.failed) {
+    return { started: false, duration: 0, reason: "media-failed" };
+  }
+
+  if (activeUltimateTargetFx) {
+    finishUltimateTargetFx("overridden");
+  }
+
+  const isVideo = isVideoActionSrc(cfg.src);
+  const sheet = !isVideo && clampSheetGrid(cfg.cols) * clampSheetGrid(cfg.rows) > 1
+    ? resolveSpriteSheetMetrics(cfg)
+    : null;
+  const clip = isVideo ? { start: cfg.start, end: cfg.end, rate: cfg.rate } : null;
+  const duration = isVideo
+    ? computeVideoFallbackTimeoutMs(entry.video?.duration, "ultimate", clip)
+    : (sheet ? sheet.durationMs : resolveStaticImageDurationMs("ultimate", cfg));
+
+  const fxId = ++targetFxSeq;
+  const state = {
+    fxId,
+    fxPrefix: `xjzl_ult_target_${fxId}`,
+    renderer,
+    cfg,
+    entry,
+    targets,
+    isVideo,
+    sheet,
+    clip,
+    clipEffectiveEnd: clip && clip.end > clip.start ? clip.end : 0,
+    photosafe: Boolean(photosafe),
+    startedAt: now,
+    duration,
+    deadlineAt: now + duration,
+    ended: false,
+    playConfirmed: !isVideo || !entry.video,
+    timeoutId: 0,
+    onFinish,
+    onDurationChange
+  };
+  activeUltimateTargetFx = state;
+
+  let playPromise = null;
+  if (isVideo && entry.ready && entry.video) {
+    playPromise = startTargetFxVideoPlayback(entry, state);
+    if (state.ended) {
+      return { started: false, duration: 0, reason: "play-failed", playPromise: null };
+    }
+  }
+
+  if (!state.timeoutId && !playPromise) {
+    state.timeoutId = globalThis.setTimeout?.(() => {
+      finishUltimateTargetFx("timeout");
+    }, Math.max(16, state.deadlineAt - now)) ?? 0;
+  }
+
+  if (Number.isFinite(renderer?.version)) renderer.version++;
+  wakeView(activeView);
+  return {
+    started: true,
+    duration: state.duration,
+    getDuration: () => state.duration,
+    playPromise,
+    cancel: () => {
+      if (activeUltimateTargetFx === state) finishUltimateTargetFx("cancelled");
+    }
+  };
+}
+
+/** 停止当前正在播放的绝招目标位 3D 特效。 */
+export function stopUltimateTargetFx(reason = "stopped") {
+  return finishUltimateTargetFx(reason);
+}
+
+/** 当前是否存在尚未结束的绝招目标位 3D 特效（供 `needsFrame` 维持刷新）。 */
+export function hasActiveUltimateTargetFx(now = performance.now()) {
+  const state = activeUltimateTargetFx;
+  if (!state) return false;
+  if (state.ended || now >= state.deadlineAt) {
+    finishUltimateTargetFx("expired");
+    return false;
+  }
+  if (isRendererFlatOrUnavailable(state.renderer)) {
+    finishUltimateTargetFx("flat-or-unavailable");
+    return false;
+  }
+  return true;
+}
+
+/** 为 Rutz `setEffects` 生成当前帧的绝招目标位 3D 特效绘制项。 */
+export function buildUltimateTarget3DEffects(renderer, metrics, now = performance.now()) {
+  const state = activeUltimateTargetFx;
+  if (!state || state.ended) return [];
+  if (isRendererFlatOrUnavailable(renderer ?? state.renderer)) {
+    finishUltimateTargetFx("flat-or-unavailable");
+    return [];
+  }
+  if (now >= state.deadlineAt || state.entry?.failed || state.entry?.disposed) {
+    finishUltimateTargetFx(state.entry?.failed ? "error" : "expired");
+    return [];
+  }
+
+  if (state.isVideo && state.entry?.video) {
+    const clipStart = state.clip?.start ?? 0;
+    const clipEndTol = computeClipEndLeadSec(clipStart, state.clipEffectiveEnd, 0.012);
+    if (state.clipEffectiveEnd > 0 && state.entry.video.currentTime >= state.clipEffectiveEnd - clipEndTol) {
+      finishUltimateTargetFx("clip-ended");
+      return [];
+    }
+  }
+
+  if (state.isVideo && !state.playConfirmed) return [];
+  const entry = state.entry;
+  if (!entry?.ready) return [];
+  const source = entry.video ?? entry.img;
+  if (!source) return [];
+
+  let uv = [0, 0, 1, 1];
+  let frameW = entry.w || 128;
+  let frameH = entry.h || 128;
+  if (state.sheet) {
+    const elapsedSec = Math.max(0, (now - state.startedAt) / 1000);
+    const frameIndex = Math.min(state.sheet.frameCount - 1, Math.floor(elapsedSec * state.sheet.fps));
+    uv = computeSpriteSheetFrameUv(frameIndex, state.sheet.cols, state.sheet.rows, entry.w, entry.h);
+    frameW = Math.max(1, entry.w / state.sheet.cols);
+    frameH = Math.max(1, entry.h / state.sheet.rows);
+  }
+
+  const aspect = frameW > 0 && frameH > 0 ? clamp(frameW / frameH, 0.35, 3) : 1;
+  const maxCells = state.cfg.size;
+  const spanW = aspect >= 1 ? maxCells : maxCells * aspect;
+  const spanH = aspect >= 1 ? maxCells / aspect : maxCells;
+
+  // 提取当前水平右向与深度方向；竖立模式需反除 Rutz fxUprightScale 并在当前镜头 yaw 下对齐屏幕比例
+  const cam = renderer?.cam;
+  let rightX = Number(cam?.right?.[0]);
+  let rightZ = Number(cam?.right?.[2]);
+  let backX = Number(cam?.back?.[0]);
+  let backZ = Number(cam?.back?.[2]);
+  if (!Number.isFinite(rightX) || !Number.isFinite(rightZ) || !Number.isFinite(backX) || !Number.isFinite(backZ)) {
+    const yawDeg = Number(cam?.yaw ?? renderer?.camTarget?.yaw) || 0;
+    const yawRad = yawDeg * (Math.PI / 180);
+    rightX = Math.cos(yawRad);
+    rightZ = -Math.sin(yawRad);
+    backX = Math.sin(yawRad);
+    backZ = Math.cos(yawRad);
+  } else {
+    const rLen = Math.hypot(rightX, rightZ) || 1;
+    rightX /= rLen;
+    rightZ /= rLen;
+    const bLen = Math.hypot(backX, backZ) || 1;
+    backX /= bLen;
+    backZ /= bLen;
+  }
+
+  const isGround = state.cfg.mode === "ground";
+  const uprightScale = isGround ? 1 : Math.max(0.2, Number(renderer?.opts?.fxUprightScale) || 0.8);
+  const effW = spanW / uprightScale;
+  const effH = spanH / uprightScale;
+  const axX = rightX * effW;
+  const axZ = rightZ * effW;
+  const ayX = backX * effH;
+  const ayZ = backZ * effH;
+
+  let alpha = 1;
+  if (!state.isVideo && !state.sheet) {
+    const p = clamp((now - state.startedAt) / Math.max(1, state.duration), 0, 1);
+    const fadeIn = clamp(p / 0.12, 0, 1);
+    const fadeOut = clamp((1 - p) / 0.22, 0, 1);
+    alpha = Math.min(fadeIn, fadeOut);
+  }
+
+  const out = [];
+  const isGM = globalThis.game?.user?.isGM === true;
+  for (const tok of state.targets) {
+    if (!isUltimateTargetVisible(tok, { isGM, renderer })) continue;
+    const tokId = String(tok.document?.id ?? tok.id ?? "");
+    if (!tokId) continue;
+    const tokLayout = renderer?._layout?.find?.(L => String(L?.t?.id ?? "") === tokId);
+    let cx = NaN;
+    let cz = NaN;
+    if (Array.isArray(tokLayout?.base) && tokLayout.base.length >= 3) {
+      cx = Number(tokLayout.base[0]);
+      cz = Number(tokLayout.base[2]);
+    } else if (tok.center && metrics?.size > 0) {
+      cx = (Number(tok.center.x) - Number(metrics.ox || 0)) / metrics.size;
+      cz = (Number(tok.center.y) - Number(metrics.oy || 0)) / metrics.size;
+    }
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+
+    out.push({
+      id: `${state.fxPrefix}_${tokId}`,
+      source,
+      dynamic: state.isVideo,
+      p0: [cx - 0.5 * axX - 0.5 * ayX, cz - 0.5 * axZ - 0.5 * ayZ],
+      px: [cx + 0.5 * axX - 0.5 * ayX, cz + 0.5 * axZ - 0.5 * ayZ],
+      py: [cx - 0.5 * axX + 0.5 * ayX, cz - 0.5 * axZ + 0.5 * ayZ],
+      uv,
+      mode: state.cfg.mode,
+      tok: tokId,
+      attach: !isGround,
+      alpha,
+      tint: [1, 1, 1],
+      additive: state.cfg.additive,
+      light: !state.photosafe,
+      ...(isGround ? {} : { xjzlFrontBoost: 1.8 })
+    });
+  }
+  return out;
+}
+
+/** 测试或外部状态查询辅助：读取当前活跃绝招目标特效快照。 */
+export function getActiveUltimateTargetFxState() {
+  return activeUltimateTargetFx;
+}
+
+/** 测试或外部状态查询辅助：检查指定目标特效路径当前是否仍保留在缓存中。 */
+export function hasCachedTargetFxMedia(src) {
+  const cleanSrc = typeof src === "string" ? src.trim() : "";
+  return Boolean(cleanSrc && targetFxMediaCache.has(cleanSrc));
 }

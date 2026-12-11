@@ -51,6 +51,22 @@ export function areDioramaAuraEffectsEnabled() {
   return systemEnabled && getDioramaSetting("dioramaAuraParticles");
 }
 
+/** 判断 2.5D 受击表现是否同时受系统总开关与模组开关允许（未注册系统设置或测试桩缺省时视作允许）。 */
+export function areDioramaHitEffectsEnabled() {
+  if (!getDioramaSetting("dioramaHitEffects")) return false;
+  const settings = globalThis.game?.settings;
+  if (!settings || typeof settings.get !== "function") return true;
+  if (settings.settings && typeof settings.settings.has === "function"
+    && !settings.settings.has("xjzl-system.enableHitEffects")) {
+    return true;
+  }
+  try {
+    return settings.get("xjzl-system", "enableHitEffects") !== false;
+  } catch {
+    return true;
+  }
+}
+
 /** 在模组设置变化后通知当前 2.5D 提供者刷新表现。 */
 export function notifyDioramaSettingChanged(name, value) {
   callSystemView("settingChanged", name, value);
