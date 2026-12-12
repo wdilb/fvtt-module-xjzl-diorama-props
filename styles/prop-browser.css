@@ -289,6 +289,7 @@ body.rdio-open:has(#rutz-diorama > .xjzl-diorama-vision-blocked) #token-hud {
 .xjzl-prop-actions button.danger, .xjzl-prop-warning { color: #efaa94; }
 .xjzl-prop-actions button:hover:not(:disabled) { border-color: #ffe4b9; filter: brightness(1.13); }
 .xjzl-prop-actions button:disabled { opacity: .46; cursor: not-allowed; }
+.xjzl-prop-actions button:only-child,
 .xjzl-prop-actions button:last-child:nth-child(3) { grid-column: 1/-1; }
 .xjzl-prop-actions button i { margin: 0; }
 

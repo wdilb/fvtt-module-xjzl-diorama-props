@@ -98,7 +98,14 @@ const STATIC_PROP_PRESETS = [
   { id: "escort-hall", name: "长风镖局", width: 5.6, depth: 3.4, height: 3.5 },
   { id: "timber-stairs", name: "回纹木楼梯", width: 3, depth: 1.5, height: 2.15 },
   { id: "iron-cage", name: "包铁囚笼", width: 1.6, depth: 1.4, height: 1.7 },
-  { id: "silk-bed", name: "锦帐床榻", width: 2, depth: 1.3, height: 1.55 }
+  { id: "silk-bed", name: "锦帐床榻", width: 2, depth: 1.3, height: 1.55 },
+  { id: "tavern-table", name: "客栈酒桌", width: 2.4, depth: 2.2, height: 1.22 },
+  { id: "tea-court", name: "听雨茶座", width: 2.6, depth: 2.6, height: 1.14 },
+  { id: "drum-stool", name: "锦面鼓凳", width: 0.54, depth: 0.54, height: 0.48 },
+  { id: "shop-counter", name: "掌柜柜台", width: 2.8, depth: 0.92, height: 1.38 },
+  { id: "scroll-shelf", name: "藏经书架", width: 2.25, depth: 0.62, height: 2.15 },
+  { id: "lacquer-chest", name: "鎏金宝箱", width: 1.12, depth: 0.72, height: 0.76 },
+  { id: "treasure-hoard", name: "满藏宝箱", width: 1.12, depth: 0.94, height: 1.13 }
 ].map(({ id, name, width, depth, height }) => {
   const root = `modules/${MODULE_ID}/resource/presets/${id}`;
   const modelPreview = `${root}-model.png`;
@@ -379,13 +386,14 @@ export const BUILTIN_PRESETS = Object.freeze([
 export const BUILTIN_GROUPS = [
   { id: "buildings", name: "建筑", presets: [...HOUSE_PRESETS, ...GATE_PRESETS].map(({ id }) => id).concat("garden-pavilion", "riverside-inn", "moon-bridge",
     "city-gate", "mountain-gate", "herb-shop", "smithy", "escort-hall", "timber-stairs") },
-  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "banquet-table", "landscape-screen", "weapon-rack", "silk-bed"] },
+  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "banquet-table", "landscape-screen", "weapon-rack", "silk-bed",
+    "tavern-table", "tea-court", "drum-stool", "shop-counter", "scroll-shelf"] },
   { id: "transport", name: "舟车", presets: ["awning-boat", "canopy-carriage"] },
   { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
   { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
   { id: "rocks", name: "岩石", presets: ["mountain-boulder", "weathered-rock-cluster"] },
   { id: "decor", name: "其他摆件", presets: [
-    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage"
+    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage", "lacquer-chest", "treasure-hoard"
   ] }
 ];
 const DEFAULT_PRESET = BUILTIN_PRESETS.find((preset) => BUILTIN_GROUPS[0].presets.includes(preset.id))
@@ -780,6 +788,7 @@ function appClass() {
       actions: {
         chooseGroup: function (_event, target) { this.chooseGroup(target.dataset.groupId); },
         choosePreset: function (_event, target) { this.choosePreset(target.dataset.presetKey); },
+        returnToProgrammaticDraft: function () { this.returnToProgrammaticDraft(); },
         apply: function () { this.apply().catch((error) => notifyError("应用立体外观失败。", error)); },
         place: function () { this.place().catch((error) => notifyError("启动立体道具摆放失败。", error)); },
         savePreset: function () { this.savePreset().catch((error) => notifyError("保存世界预设失败。", error)); },
@@ -811,6 +820,7 @@ function appClass() {
       this.activeGroupId = null;
       this.search = "";
       this.selectedPresetKey = this.selectedTiles.length ? "" : `builtin:${DEFAULT_PRESET.id}`;
+      this.programmaticDraft = null;
       this.draft = this.selectedTiles.length
         ? normalizeAppearance(readAppearance(this.selectedTiles[0]) ?? DEFAULT_APPEARANCE)
         : normalizeAppearance(DEFAULT_PRESET.appearance);
@@ -845,6 +855,12 @@ function appClass() {
       const footprint = preset?.isBuiltin ? defaultPlacementBounds({ col: 0, row: 0 }, preset) : null;
       const modelSize = preset?.glbAsset?.dimensions;
       const selectedTile = this.selectedTiles[0];
+      const nativeSelection = !preset && Boolean(selectedTile) && this.selectedTiles.every(isRutzOwnedTile);
+      const selectedModel = nativeSelection ? selectedTile.flags?.[RUTZ_MODULE_ID]?.model : null;
+      const nativePreview = selectedModel && BUILTIN_PRESETS.find(entry => entry.glbAsset?.src === selectedModel);
+      const isNativeModelPreset = Boolean(preset?.glbAsset || nativeSelection);
+      const hasProceduralAppearance = !isNativeModelPreset
+        || Boolean(preset && preset.appearance.shape !== DEFAULT_APPEARANCE.shape);
       const rutzModeChanged = this.selectedTiles.some((tile) => {
         const moduleFlags = tile.flags?.[MODULE_ID];
         const managedMode = moduleFlags?._managedRutzDisplay?.managedValue;
@@ -866,16 +882,19 @@ function appClass() {
         placementFootprint: modelSize
           ? `原生 GLB · 实体 ${modelSize.width} × ${modelSize.depth} 格`
           : footprint ? `${footprint.width} × ${footprint.height} 格` : "",
-        isNativeModelPreset: Boolean(preset?.glbAsset),
+        isNativeModelPreset,
+        hasProceduralAppearance,
+        nativeModelOnly: isNativeModelPreset && !hasProceduralAppearance,
+        canReturnToProgrammaticDraft: Boolean(this.programmaticDraft),
         appearanceEditHint: preset?.glbAsset
           ? "摆放后在「图块设置」调整模型，在「摆放方式」调色。"
-          : "",
+          : nativeSelection ? "在「图块设置」调整模型，在「摆放方式」调色。" : "",
         customPresets: presets.filter((entry) => entry.kind === "custom").map((entry) => ({
           ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance)
         })),
         appearance,
         isHouse: Boolean(house),
-        previewModel: preset?.modelPreview ?? house?.modelPreview ?? "",
+        previewModel: preset?.modelPreview ?? nativePreview?.modelPreview ?? house?.modelPreview ?? "",
         previewHouse: house?.modelPreview ?? "",
         isSealedJar: appearance.shape === "sealed-jar",
         isStoneCoffin: appearance.shape === "stone-coffin",
@@ -919,7 +938,7 @@ function appClass() {
         hasSelection: this.selectedTiles.length > 0,
         selectedCount: this.selectedTiles.length,
         canPlace: preset?.kind === "builtin" && Boolean(preset.topView) && compatibility.compatible,
-        canApply: this.selectedTiles.length > 0 && !this.applying && compatibility.compatible,
+        canApply: hasProceduralAppearance && this.selectedTiles.length > 0 && !this.applying && compatibility.compatible,
         canDeletePreset: preset?.kind === "custom",
         compatible: compatibility.compatible,
         compatibilityMessage: compatibility.message,
@@ -992,9 +1011,29 @@ function appClass() {
     choosePreset(key) {
       const preset = findPreset(key, this.rockSize);
       if (!preset) return;
-      const appearanceDraft = preset.preserveProgrammaticDraft
-        ? (this.element?.querySelector('[name="shape"]') ? this.readDraft() : this.draft)
-        : normalizeAppearance(preset.appearance);
+      const editingProgrammaticAppearance = Boolean(this.element?.querySelector('[name="shape"]'));
+      const currentDraft = editingProgrammaticAppearance ? this.readDraft() : this.draft;
+      const returningToDraft = this.programmaticDraft?.key === key;
+      let appearanceDraft;
+      if (returningToDraft) {
+        appearanceDraft = this.programmaticDraft.appearance;
+        this.enabled = this.programmaticDraft.enabled;
+        this.reapplyRutz = this.programmaticDraft.reapplyRutz;
+        this.programmaticDraft = null;
+      } else if (preset.preserveProgrammaticDraft) {
+        appearanceDraft = currentDraft;
+        if (editingProgrammaticAppearance) {
+          this.programmaticDraft = {
+            key: this.selectedPresetKey,
+            appearance: currentDraft,
+            enabled: this.enabled,
+            reapplyRutz: this.reapplyRutz
+          };
+        }
+      } else {
+        appearanceDraft = normalizeAppearance(preset.appearance);
+        this.programmaticDraft = null;
+      }
       if (preset.isBuiltin) {
         const group = BUILTIN_GROUPS.find((entry) => entry.presets.includes(preset.id));
         this.groupChoices.set(group.id, preset.id);
@@ -1006,7 +1045,24 @@ function appClass() {
       this.selectedPresetKey = key;
       // 固定 GLB 不使用程序化外观；保留编辑中的草稿，避免应用/保存时写入 GLB 的贴图路径。
       this.draft = appearanceDraft;
-      if (!preset.glbAsset) this.enabled = true;
+      if (!preset.glbAsset && !returningToDraft) this.enabled = true;
+      this.status = "";
+      this.render({ force: true });
+    }
+
+    /** 返回切换到原生 GLB 前暂存的程序化外观草稿。 */
+    returnToProgrammaticDraft() {
+      const savedDraft = this.programmaticDraft;
+      if (!savedDraft) return;
+      if (savedDraft.key) {
+        this.choosePreset(savedDraft.key);
+        return;
+      }
+      this.programmaticDraft = null;
+      this.selectedPresetKey = "";
+      this.draft = savedDraft.appearance;
+      this.enabled = savedDraft.enabled;
+      this.reapplyRutz = savedDraft.reapplyRutz;
       this.status = "";
       this.render({ force: true });
     }
@@ -1130,6 +1186,11 @@ function appClass() {
         return;
       }
       const appearance = this.readDraft();
+      const enabled = this.enabled;
+      const reapplyRutz = this.reapplyRutz;
+      const operationPresetKey = this.selectedPresetKey;
+      const operationTargets = [...this.selectedTiles];
+      const operationSceneId = this.sceneId;
       const result = await foundry.applications.api.DialogV2.input({
         window: { title: "保存世界内立体外观预设" },
         content: '<form><div class="form-group"><label for="xjzl-preset-name">预设名称</label><input id="xjzl-preset-name" name="name" type="text" maxlength="48" required autofocus></div></form>',
@@ -1142,9 +1203,20 @@ function appClass() {
       const saved = { id: existing?.id ?? foundry.utils.randomID(), name, appearance };
       const updated = existing ? presets.map((preset) => preset.id === existing.id ? saved : preset) : [...presets, saved];
       await game.settings.set(MODULE_ID, CUSTOM_PRESETS_SETTING, updated);
-      this.selectedPresetKey = `custom:${saved.id}`;
-      this.draft = appearance;
-      this.enabled = true;
+      const sameEditingContext = this.selectedPresetKey === operationPresetKey
+        && this.sceneId === operationSceneId
+        && sameTileTargets(this.selectedTiles, operationTargets)
+        && sameTileTargets(currentTileDocuments(), operationTargets);
+      if (sameEditingContext) {
+        const currentAppearance = this.element?.querySelector('[name="shape"]') ? this.readDraft() : this.draft;
+        const appearanceChangedDuringSave = JSON.stringify(currentAppearance) !== JSON.stringify(appearance);
+        const enabledChangedDuringSave = this.enabled !== enabled;
+        const reapplyChangedDuringSave = this.reapplyRutz !== reapplyRutz;
+        this.selectedPresetKey = `custom:${saved.id}`;
+        this.draft = appearanceChangedDuringSave ? currentAppearance : appearance;
+        this.enabled = enabledChangedDuringSave ? this.enabled : true;
+        this.reapplyRutz = reapplyChangedDuringSave ? this.reapplyRutz : reapplyRutz;
+      }
       this.status = `已保存“${name}”到当前世界。`;
       this.render({ force: true });
     }

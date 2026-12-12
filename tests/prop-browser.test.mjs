@@ -1,8 +1,23 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
 import test from "node:test";
 import { applyAppearanceToTileTargets, BUILTIN_GROUPS, BUILTIN_PRESETS, buildPresetTileCreateData, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/props/prop-browser.mjs";
 import { DEFAULT_APPEARANCE, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props/props-data.mjs";
+
+function loadHandlebars() {
+  const localRequire = createRequire(import.meta.url);
+  try {
+    return localRequire("handlebars");
+  } catch (error) {
+    if (error.code !== "MODULE_NOT_FOUND") throw error;
+    const appPath = process.env.FOUNDRY_APP_PATH
+      ?? "D:/tools/fvtt/Foundry Virtual Tabletop V14/App/resources/app";
+    const handlebarsPath = path.join(appPath, "node_modules/handlebars");
+    return existsSync(handlebarsPath) ? createRequire(path.join(appPath, "package.json"))("handlebars") : null;
+  }
+}
 
 async function withGlobalsAsync(values, callback) {
   const keys = Object.keys(values);
@@ -29,7 +44,7 @@ test("立体道具关闭和最小化时，Foundry 的行内尺寸应能覆盖窗
 });
 
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 42);
+  assert.equal(BUILTIN_PRESETS.length, 49);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -128,18 +143,59 @@ test("单体道具归入其他摆件，目录缩略图选择覆盖全部摆件",
     assert.ok(preset.topView, `${preset.name} 应提供款式缩略图`);
   }
   assert.deepEqual(BUILTIN_GROUPS.find((group) => group.id === "decor").presets, [
-    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage"
+    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage", "lacquer-chest", "treasure-hoard"
   ]);
   assert.equal(BUILTIN_GROUPS.length, 7);
+  assert.deepEqual(BUILTIN_GROUPS.flatMap(group => group.presets).sort(), BUILTIN_PRESETS.map(p => p.id).sort());
+});
+
+test("模板保留兼具 GLB 摆放与程序化外观的预设入口", (t) => {
+  const Handlebars = loadHandlebars();
+  if (!Handlebars) return t.skip("未找到 Handlebars；设置 FOUNDRY_APP_PATH 可使用 Foundry 自带版本");
+  const template = Handlebars.compile(readFileSync(new URL("../templates/prop-browser.hbs", import.meta.url), "utf8"));
+  const render = (values) => template({
+    appearance: { height: 1, bevel: 0.05, topColor: "#aa9966", sideColor: "#665544", topTexture: "top.png", sideTexture: "side.png", shape: "box" },
+    groups: [], variants: [], customPresets: [], rockSizes: [],
+    catalogName: "其他摆件", builtinCount: 1, previewName: "道具", previewTopView: "top.png",
+    placementFootprint: "原生 GLB · 实体 1 × 1 格", compatible: true, canPlace: true,
+    hasSelection: true, selectedCount: 1, canApply: true, ...values
+  });
+
+  for (const [id, name, shapeFlag] of [
+    ["sealed-wine-jar", "封泥酒坛", "isSealedJar"],
+    ["stone-lantern", "青石灯笼", "isStoneLantern"]
+  ]) {
+    const html = render({
+      previewName: name, appearance: { height: 1, bevel: 0.05, topColor: "#aa9966", sideColor: "#665544", topTexture: "top.png", sideTexture: "side.png", shape: id },
+      isNativeModelPreset: true, hasProceduralAppearance: true, nativeModelOnly: false,
+      [shapeFlag]: true, canApply: true
+    });
+    assert.match(html, /材质与高度/);
+    assert.match(html, /data-action="apply"/);
+    assert.match(html, /data-action="place"/);
+    assert.match(html, /data-action="savePreset"/);
+    assert.match(html, /轮廓示意/);
+    assert.doesNotMatch(html, /暂无立体预览/);
+  }
+
+  const nativeOnly = render({ isNativeModelPreset: true, hasProceduralAppearance: false, nativeModelOnly: true, canApply: false });
+  assert.doesNotMatch(nativeOnly, /材质与高度|data-action="apply"|data-action="savePreset"/);
+  assert.match(nativeOnly, /data-action="place"/);
+  assert.match(nativeOnly, /暂无立体预览/);
+
+  const nativeOnlyWithDraft = render({
+    isNativeModelPreset: true, hasProceduralAppearance: false, nativeModelOnly: true,
+    canApply: false, canReturnToProgrammaticDraft: true
+  });
+  assert.doesNotMatch(nativeOnlyWithDraft, /材质与高度|data-action="apply"|data-action="savePreset"/);
+  assert.match(nativeOnlyWithDraft, /data-action="place"/);
+  assert.match(nativeOnlyWithDraft, /data-action="returnToProgrammaticDraft"/);
 });
 
 test("通过 GLB 预设摆放原生模型 Tile，程序化预设仍写入原有外观 flags", () => {
-  const lantern = BUILTIN_PRESETS.find(({ id }) => id === "stone-lantern");
-  const jar = BUILTIN_PRESETS.find(({ id }) => id === "sealed-wine-jar");
   const scene = { levels: { size: 2 } };
   const level = { id: "upper-floor", elevation: { bottom: 15 } };
-  const gates = ["courtyard-gate", "memorial-paifang"].map((id) => BUILTIN_PRESETS.find((entry) => entry.id === id));
-  for (const preset of [lantern, jar, ...gates]) {
+  for (const preset of BUILTIN_PRESETS.filter(entry => entry.glbAsset)) {
     const data = buildPresetTileCreateData({
       preset, appearance: preset.appearance, center: { x: 405, y: 275 }, gridSize: 100,
       bounds: { width: 1, height: 1 }, level, scene
@@ -655,15 +711,24 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(app.enabled, true, "表单缺失不能把已有启用状态重置为关闭");
     controls.shape = shapeControl;
     controls.enabled = enabledControl;
+    controls.height.value = "1.75";
     const firstApply = app.apply();
     await firstEntered;
     assert.equal(applyingButtonDisabled(applyButton), true);
+    controls.height.value = "1.1";
     controls.enabled.checked = false;
     app.readDraft();
     await app.apply();
     assert.equal(updates.length, 1);
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "写入进行中改回表单值并切卡片仍应暂存");
     releaseFirst();
     await firstApply;
+    assert.equal(updates[0].data[`flags.${MODULE_ID}`].height, 1.75, "异步应用仍写入启动时捕获的值");
+    app.returnToProgrammaticDraft();
+    assert.equal(app.selectedPresetKey, "", "应用期间返回到原选图块编辑状态");
+    assert.equal((await app._prepareContext({})).appearance.height, 1.1, "应用期间的新表单值应能找回");
+    assert.equal(app.enabled, false, "应用期间的新开关编辑继续保留");
     assert.equal(applyButton.disabled, false);
     assert.equal(applyButton.attributes.has("aria-busy"), false);
     const mainCloseOptions = {};
@@ -808,7 +873,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.match(lantern.appearance.topTexture, /stone-lantern-top\.png$/);
     assert.ok(lantern.isStoneLantern, "青石灯笼应切换到自己的程序化示意");
     assert.deepEqual(lantern.variants.map(({ id }) => id), [
-      "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage"
+      "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage", "lacquer-chest", "treasure-hoard"
     ]);
     assert.ok(lantern.variants.every(({ topView }) => topView), "摆件款式选择应展示缩略图");
 
@@ -905,13 +970,22 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       ["escort-hall", [560, 340]],
       ["timber-stairs", [300, 150]],
       ["iron-cage", [160, 140]],
-      ["silk-bed", [200, 130]]
+      ["silk-bed", [200, 130]],
+      ["tavern-table", [240, 220]],
+      ["tea-court", [260, 260]],
+      ["drum-stool", [54, 54]],
+      ["shop-counter", [280, 92]],
+      ["scroll-shelf", [225, 62]],
+      ["lacquer-chest", [112, 72]],
+      ["treasure-hoard", [112, 94]]
     ]) {
       controls.enabled.checked = false;
       app.enabled = false;
       app.choosePreset(`builtin:${id}`);
       const gate = await app._prepareContext({});
       assert.equal(gate.isNativeModelPreset, true);
+      assert.equal(gate.hasProceduralAppearance, id === "sealed-wine-jar" || id === "stone-lantern");
+      assert.equal(gate.nativeModelOnly, !gate.hasProceduralAppearance);
       assert.equal(gate.enabled, false, "GLB 摆放不依赖程序化道具开关");
       if (id === "sealed-wine-jar") {
         assert.equal(gate.appearance.shape, "sealed-jar");
@@ -936,6 +1010,146 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       app.enabled = true;
     }
     app.choosePreset("builtin:wooden-square-table");
+    const tableAppearance = BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table").appearance;
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(tableAppearance[field]);
+    }
+    controls.enabled.checked = false;
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "只切换启用开关也应暂存草稿");
+    app.returnToProgrammaticDraft();
+    assert.equal((await app._prepareContext({})).enabled, false);
+
+    app.choosePreset("builtin:wooden-square-table");
+    app.draft = { ...BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table").appearance, height: 1.75 };
+    controls.enabled.checked = false;
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(app.draft[field]);
+    }
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true);
+    app.returnToProgrammaticDraft();
+    const returnedDraft = await app._prepareContext({});
+    assert.equal(app.selectedPresetKey, "builtin:wooden-square-table");
+    assert.equal(returnedDraft.appearance.height, 1.75);
+    assert.equal(returnedDraft.enabled, false, "返回草稿应恢复关闭的程序化外观开关");
+    app.choosePreset("builtin:tea-court");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "首次返回后未保存草稿仍可再次找回");
+    app.returnToProgrammaticDraft();
+    assert.equal((await app._prepareContext({})).appearance.height, 1.75);
+
+    const crate = BUILTIN_PRESETS.find(({ id }) => id === "ironbound-crate");
+    app.choosePreset("builtin:ironbound-crate");
+    app.draft = { ...crate.appearance, height: 1.8 };
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(app.draft[field]);
+    }
+    controls.enabled.checked = true;
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "默认箱体形状也应保存有改动的外观草稿");
+    app.returnToProgrammaticDraft();
+    assert.equal((await app._prepareContext({})).appearance.height, 1.8);
+    app.choosePreset("builtin:tea-court");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "包铁木箱草稿返回一次后仍可再次找回");
+    app.returnToProgrammaticDraft();
+
+    app.refreshTargets(view, [tileA]);
+    app.draft = { ...app.draft, height: 1.4 };
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(app.draft[field]);
+    }
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "直接编辑已选图块时也应保存草稿");
+    app.returnToProgrammaticDraft();
+    const selectedTileDraft = await app._prepareContext({});
+    assert.equal(app.selectedPresetKey, "", "返回已选图块的编辑状态");
+    assert.equal(selectedTileDraft.appearance.height, 1.4);
+    app.choosePreset("builtin:tea-court");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "已选图块草稿返回一次后仍可再次找回");
+    app.returnToProgrammaticDraft();
+
+    tileA.flags[MODULE_ID]._managedRutzDisplay = { managedValue: "3d" };
+    tileA.flags[RUTZ_MODULE_ID] = { show: "2d" };
+    app.refreshTargets(view, [tileA]);
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(app.draft[field]);
+    }
+    controls.reapplyRutz.checked = true;
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "只切换重新接管开关也应暂存草稿");
+    app.returnToProgrammaticDraft();
+    assert.equal(app.reapplyRutz, true);
+    app.choosePreset("builtin:tea-court");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "重新接管开关状态返回后仍可再次找回");
+    app.returnToProgrammaticDraft();
+
+    let resolveSaveDialog;
+    let savedWorldPresets = [];
+    game.settings.settings.set(`${MODULE_ID}.customPresets`, {});
+    game.settings.get = () => savedWorldPresets;
+    game.settings.set = async (_moduleId, _key, value) => { savedWorldPresets = value; };
+    foundry.applications.api.DialogV2 = {
+      input: () => new Promise((resolve) => { resolveSaveDialog = resolve; })
+    };
+    foundry.utils = { randomID: () => "saved-draft" };
+    app.refreshTargets(view, []);
+    app.choosePreset("builtin:wooden-square-table");
+    const saveAppearance = BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table").appearance;
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(field === "height" ? 1.75 : saveAppearance[field]);
+    }
+    const savingPreset = app.savePreset();
+    controls.height.value = "0.9";
+    resolveSaveDialog({ name: "异步编辑草稿" });
+    await savingPreset;
+    assert.equal(savedWorldPresets[0].appearance.height, 1.75, "世界预设保存操作开始时的外观快照");
+    assert.equal(app.draft.height, 0.9, "保存期间产生的编辑继续显示");
+    controls.height.value = "0.78";
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "保存后改回旧值仍应出现草稿返回入口");
+    app.returnToProgrammaticDraft();
+    assert.equal(app.draft.height, 0.78);
+
+    app.choosePreset("builtin:wooden-square-table");
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(field === "height" ? 1.6 : saveAppearance[field]);
+    }
+    foundry.utils.randomID = () => "saved-draft-2";
+    const savingBeforeCardSwitch = app.savePreset();
+    app.choosePreset("builtin:stone-lantern");
+    const lanternAppearance = BUILTIN_PRESETS.find(({ id }) => id === "stone-lantern").appearance;
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(lanternAppearance[field]);
+    }
+    resolveSaveDialog({ name: "切卡前保存" });
+    await savingBeforeCardSwitch;
+    assert.equal(savedWorldPresets.find(({ name }) => name === "切卡前保存").appearance.height, 1.6);
+    assert.equal(app.selectedPresetKey, "builtin:stone-lantern", "保存完成不能把当前卡片改成刚保存的预设");
+    assert.equal((await app._prepareContext({})).appearance.shape, "stone-lantern", "保存完成应保留当前卡片外观");
+
+    const jarPreset = BUILTIN_PRESETS.find(({ id }) => id === "sealed-wine-jar");
+    tileA.flags[MODULE_ID] = { ...jarPreset.appearance, enabled: true, height: 1.25 };
+    app.refreshTargets(view, [tileA]);
+    app.choosePreset("builtin:sealed-wine-jar");
+    for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
+      if (controls[field]) controls[field].value = String(jarPreset.appearance[field]);
+    }
+    controls.height.value = "1.25";
+    app.choosePreset("builtin:tavern-table");
+    assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true, "酒坛预设的轮廓编辑值改回图块旧值后仍应暂存");
+    app.returnToProgrammaticDraft();
+    assert.equal((await app._prepareContext({})).appearance.height, 1.25);
+
+    app.refreshTargets(view, [previewData]);
+    const native = await app._prepareContext({});
+    assert.equal(native.isNativeModelPreset, true);
+    assert.equal(native.hasProceduralAppearance, false);
+    assert.equal(native.nativeModelOnly, true);
+    assert.equal(native.canApply, false);
+    assert.match(native.previewModel, /treasure-hoard-model\.png$/);
+    app.refreshTargets(view, []);
+    app.choosePreset("builtin:wooden-square-table");
+    assert.equal((await app._prepareContext({})).isNativeModelPreset, false);
     controls.enabled.checked = false;
     app.enabled = false;
     await app.place();

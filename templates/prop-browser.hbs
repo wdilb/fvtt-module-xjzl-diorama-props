@@ -65,6 +65,8 @@
             <span class="xjzl-prop-preview-label">{{#if previewModel}}立体预览{{else}}轮廓示意{{/if}}</span>
             {{#if previewModel}}
             <div class="xjzl-prop-topview"><img src="{{previewModel}}" alt="{{previewName}} 的默认立体外观"></div>
+            {{else if nativeModelOnly}}
+            <span class="xjzl-prop-topview-empty">暂无立体预览</span>
             {{else if isSealedJar}}
             <svg class="xjzl-prop-model" viewBox="0 0 180 150" role="img" aria-label="{{previewShapeLabel}}"
               style="--top-color: {{appearance.topColor}}; --side-color: {{appearance.sideColor}};">
@@ -195,6 +197,7 @@
       </div>
 
       {{#if appearanceEditHint}}<p class="xjzl-prop-mode-note">{{appearanceEditHint}}</p>{{/if}}
+      {{#if hasProceduralAppearance}}
       <details class="xjzl-prop-editor" data-sync open>
         <summary>材质与高度</summary>
         <label class="xjzl-prop-toggle"><input type="checkbox" name="enabled" {{#if enabled}}checked{{/if}}>启用立体道具</label>
@@ -218,15 +221,21 @@
         <label class="xjzl-prop-reapply"><input type="checkbox" name="reapplyRutz" {{#if reapplyRutz}}checked{{/if}}><span>重新接管 Rutz 显示模式（仅 3D）</span></label>
         {{/if}}
       </details>
+      {{/if}}
     </div>
     <footer class="xjzl-prop-footer">
       {{#unless compatible}}<p class="xjzl-prop-warning">{{compatibilityMessage}} 请先匹配 Rutz 版本再应用外观。</p>{{/unless}}
       <output class="xjzl-prop-status" aria-live="polite">{{status}}</output>
       <div class="xjzl-prop-actions">
+        {{#if hasProceduralAppearance}}
         <button class="{{#if hasSelection}}primary{{/if}}" type="button" data-action="apply" title="应用到已选图块的立体外观" {{#unless canApply}}disabled{{/unless}}><i class="fa-solid fa-paintbrush"></i> 应用到所选</button>
         <button class="{{#unless hasSelection}}primary{{/unless}}" type="button" data-action="place" {{#unless canPlace}}disabled{{/unless}}><i class="fa-solid fa-location-crosshairs"></i> 在战术视图摆放</button>
         <button type="button" data-action="savePreset"><i class="fa-solid fa-bookmark"></i> 保存世界预设</button>
         {{#if canDeletePreset}}<button class="danger" type="button" data-action="deletePreset"><i class="fa-solid fa-trash"></i> 删除预设</button>{{/if}}
+        {{else}}
+        {{#if canPlace}}<button class="primary" type="button" data-action="place"><i class="fa-solid fa-location-crosshairs"></i> 在战术视图摆放</button>{{/if}}
+        {{#if canReturnToProgrammaticDraft}}<button type="button" data-action="returnToProgrammaticDraft"><i class="fa-solid fa-rotate-left"></i> 返回程序化草稿</button>{{/if}}
+        {{/if}}
       </div>
     </footer>
   </main>

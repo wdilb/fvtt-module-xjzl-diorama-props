@@ -6,6 +6,7 @@ import { buildGateAtlas, createAtlasMesh } from "./generate-chinese-gate-glbs.mj
 import { encodePropPng, renderPropPreview } from "./prop-asset-preview.mjs";
 import { BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
 import { bakeOcclusion } from "./prop-occlusion.mjs";
+import { interiors } from "./interior-meshes.mjs";
 import { townProps } from "./town-prop-meshes.mjs";
 import { sceneProps } from "./scene-prop-meshes.mjs";
 
@@ -407,7 +408,7 @@ function splitAtlas(parts, atlas, names) {
 }
 
 const assets = [
-  ...sceneProps, ...townProps,
+  ...sceneProps, ...townProps, ...interiors,
   { id: "garden-pavilion", build: pavilion, atlas: buildGateAtlas,
     names: ["朱漆梁柱", "深色木梁", "青灰筒瓦", "青石台基", "灰泥", "碧绿木栏", "铜顶饰", "金线彩绘"] },
   { id: "banquet-table", build: banquet, color: banquetColor, eyeDirection: [0.36, 0.84, -1],
@@ -418,7 +419,7 @@ const assets = [
 
 /** 依据预设尺寸导出底面 Y=0 的模型与对应预览；所有输出可从网格重建。 */
 async function generateStaticProps() {
-  for (const spec of assets) {
+  for (const spec of process.argv.includes("--interiors") ? interiors : assets) {
     const { name, glbAsset: { dimensions } } = BUILTIN_PRESETS.find(({ id }) => id === spec.id);
     const { width, depth, height } = dimensions;
     const mesh = createAtlasMesh();
