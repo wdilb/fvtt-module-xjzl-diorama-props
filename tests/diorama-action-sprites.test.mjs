@@ -4441,12 +4441,12 @@ test("绝招特写镜头居中补偿、低机位拉近与完整还原", () => {
     assert.ok(goalNormal.zoom < 2.5, "特写 zoom 应拉近到小于 2.5");
     assert.ok(goalLarge.zoom > goalNormal.zoom, "大缩放绝招槽应适当留出更宽画幅");
 
-    // 按 Rutz _camera() 的正交投影基底验证角色胸口在屏幕中心（right/up 分量均为 0）
+    // 按 Rutz _camera() 的正交投影基底验证动作画幅下方 40% 处在屏幕中心（right/up 分量均为 0）
     const pRad = (goalNormal.pitch * Math.PI) / 180;
     const yRad = (goalNormal.yaw * Math.PI) / 180;
     const right = [Math.cos(yRad), 0, -Math.sin(yRad)];
     const up = [-Math.sin(pRad) * Math.sin(yRad), Math.cos(pRad), -Math.sin(pRad) * Math.cos(yRad)];
-    const focusP = [entry.base[0], entry.base[1] + standeeH * 0.48, entry.base[2]];
+    const focusP = [entry.base[0], entry.base[1] + standeeH * 0.40, entry.base[2]];
     const targetP = [goalNormal.x, renderer.maxH * 0.35, goalNormal.z];
     const diff = [focusP[0] - targetP[0], focusP[1] - targetP[1], focusP[2] - targetP[2]];
     const dotRight = diff[0] * right[0] + diff[1] * right[1] + diff[2] * right[2];
@@ -4459,7 +4459,12 @@ test("绝招特写镜头居中补偿、低机位拉近与完整还原", () => {
     assert.equal(renderer.camTarget.yaw, 57);
     assert.ok(renderer.camTarget.zoom < 2.5);
     assert.ok(Math.abs(renderer.camTarget.x - entry.base[0]) > 0.01);
-    assert.ok(Math.abs(renderer.camTarget.x - goalNormal.x) < 1e-6);
+    const shift = (standeeH * 0.1 * 0.40) / Math.tan(pRad);
+    assert.ok(Math.abs(renderer.camTarget.x - goalNormal.x + shift * Math.sin(yRad)) < 1e-6);
+    assert.ok(Math.abs(renderer.camTarget.z - goalNormal.z + shift * Math.cos(yRad)) < 1e-6);
+    assert.ok(standeeH / (2 * goalNormal.zoom) > 0.59, "起手时角色占画面高度约六成");
+    const wide = computeUltimateCameraGoal({ ...view, canvas: { clientWidth: 450, clientHeight: 900 } }, token);
+    assert.ok(wide.zoom >= entry.w / (2 * 0.5 * 0.9), "竖屏横向留白");
 
     stopUltimateStage({ restoreCamera: true });
     assert.equal(renderer.camTarget.x, 10);
@@ -4469,6 +4474,116 @@ test("绝招特写镜头居中补偿、低机位拉近与完整还原", () => {
     assert.equal(renderer.camTarget.yaw, 45);
   } finally {
     stopUltimateStage({ restoreCamera: false });
+  }
+});
+
+test("绝招相机缩放适配地图边缘施放者与高俯角多目标", () => {
+  const layoutPitch = 34;
+  const layoutStretch = 1 / Math.cos(layoutPitch * Math.PI / 180);
+  const renderer = {
+    cols: 40,
+    rows: 40,
+    maxH: 4,
+    cam: { pitch: 34, yaw: 45, zoom: 8 },
+    camTarget: { x: 20, z: 20, zoom: 8, pitch: 34, yaw: 45 },
+    standeeStretch: () => layoutStretch,
+    _layoutOf: id => entries.get(id) ?? null
+  };
+  const entries = new Map();
+  const view = { renderer, canvas: { clientWidth: 1600, clientHeight: 900 } };
+  const screenOffset = (point, goal) => {
+    const p = goal.pitch * Math.PI / 180;
+    const y = goal.yaw * Math.PI / 180;
+    const dx = point.x - goal.x;
+    const dy = point.y - renderer.maxH * 0.35;
+    const dz = point.z - goal.z;
+    return {
+      right: dx * Math.cos(y) - dz * Math.sin(y),
+      up: -dx * Math.sin(p) * Math.sin(y) + dy * Math.cos(p) - dz * Math.sin(p) * Math.cos(y)
+    };
+  };
+
+  const caster = { id: "edge-caster", document: { id: "edge-caster" } };
+  entries.set(caster.id, { t: caster, base: [0, 0.8, 0], h: 1.35, hDraw: 1.35, w: 0.9 });
+  const casterGoal = computeUltimateCameraGoal(view, caster);
+  const casterHeight = (1.35 / layoutStretch) / Math.cos(casterGoal.pitch * Math.PI / 180);
+  const head = screenOffset({ x: 0, y: 0.8 + casterHeight, z: 0 }, casterGoal);
+  assert.ok(Math.abs(head.up) / casterGoal.zoom < 0.82, "限位后的施放者头顶应保留在可见区");
+
+  const targets = [10, 30].map((coord, index) => {
+    const token = { id: `target-${index}` };
+    entries.set(token.id, { t: token, base: [coord, 0.8, coord], h: 1.4, hDraw: 1.4, w: 0.9 });
+    return token;
+  });
+  const targetGoal = computeUltimateTargetsCameraGoal(view, targets, { savedCamera: renderer.camTarget, fxSize: 2.5, fxMode: "ground" });
+  for (const coord of [10, 30]) {
+    const offset = screenOffset({ x: coord, y: 0.8, z: coord }, targetGoal);
+    assert.ok(Math.abs(offset.up) / targetGoal.zoom < 0.82, "贴地特效中心应保留在可见区");
+    assert.ok(Math.abs(offset.right) / (targetGoal.zoom * 1600 / 900) < 0.82, "目标横向位置应保留在可见区");
+  }
+  assert.ok(targetGoal.zoom > 9.5, "跨度较大的目标群不能被旧的 9.5 zoom 上限裁切");
+
+  const nearbyTargets = targets.map(target => ({
+    id: target.id,
+    document: { id: target.id }
+  }));
+  entries.get(nearbyTargets[1].id).base = [11, 0.8, 11];
+  const uprightGoal = computeUltimateTargetsCameraGoal(view, nearbyTargets, {
+    savedCamera: renderer.camTarget,
+    fxSize: 8,
+    fxMode: "upright"
+  });
+  for (const target of nearbyTargets) {
+    const layout = entries.get(target.id);
+    const height = (layout.hDraw / layoutStretch) / Math.cos(uprightGoal.pitch * Math.PI / 180);
+    const center = screenOffset({ x: layout.base[0], y: layout.base[1] + height * 0.5, z: layout.base[2] }, uprightGoal);
+    assert.ok((Math.abs(center.up) + 4) / uprightGoal.zoom <= 0.821, "8 格竖立特效应完整留在画幅内");
+  }
+
+  const depthYaw = (36 * Math.PI) / 180;
+  const depthHeight = 2.1 * layoutStretch;
+  const depthWidth = 2;
+  const depthTargets = [-4, 4].map((offset, index) => {
+    const token = { id: `depth-target-${index}`, document: { id: `depth-target-${index}` } };
+    const x = 20 + Math.sin(depthYaw) * offset;
+    const z = 20 + Math.cos(depthYaw) * offset;
+    entries.set(token.id, { t: token, base: [x, 0.8, z], h: depthHeight, hDraw: depthHeight, w: depthWidth });
+    return token;
+  });
+  const groundGoal = computeUltimateTargetsCameraGoal(view, depthTargets, {
+    savedCamera: renderer.camTarget,
+    fxSize: 2.5,
+    fxMode: "ground"
+  });
+  const targetStretch = 1 / Math.cos(42 * Math.PI / 180);
+  const finalHeight = 2.1 * targetStretch;
+  const finalWidth = 2;
+  assert.ok(targetStretch > layoutStretch, "目标俯角下 Rutz 会重新拉伸立牌");
+  for (const target of depthTargets) {
+    const layout = entries.get(target.id);
+    const base = screenOffset({ x: layout.base[0], y: layout.base[1], z: layout.base[2] }, groundGoal);
+    const head = screenOffset({ x: layout.base[0], y: layout.base[1] + finalHeight, z: layout.base[2] }, groundGoal);
+    assert.ok(Math.abs(base.up) / groundGoal.zoom < 0.82, "贴地切镜中的立牌脚底应在画幅内");
+    assert.ok(Math.abs(head.up) / groundGoal.zoom < 0.82, "纵深分布目标的立牌头顶应在画幅内");
+    assert.ok((Math.abs(head.right) + finalWidth * 0.5) / (groundGoal.zoom * 1600 / 900) < 0.82, "立牌宽度应在画幅内");
+  }
+});
+
+test("绝招镜头与目标反打不接管战场渲染", () => {
+  const caster = { t: { id: "caster" }, base: [8, 0, 9], h: 1.6, w: 1 };
+  const renderer = {
+    camTarget: { x: 1, z: 2, pitch: 35, yaw: 15, zoom: 7 },
+    _layout: [caster],
+    get gl() { assert.fail("绝招舞台不应直接访问战场 WebGL 上下文"); },
+    version: 1
+  };
+  const view = { renderer, canvas: { clientWidth: 1280, clientHeight: 720 } };
+  const stage = startUltimateStage(view, { token: caster.t });
+  try {
+    assert.ok(focusUltimateStageOnTargets(stage, [caster.t]));
+    assert.deepEqual(renderer._layout, [caster]);
+  } finally {
+    stopUltimateStage({ stage });
   }
 });
 
@@ -4614,13 +4729,18 @@ test("绝招电影舞台 DOM（SVG LUT 调色、四主题粒子、宽银幕瞬�
 
   const root = new StageEl("div");
   const renderer = {
+    cols: 40,
+    rows: 40,
     cam: { pitch: 34, yaw: 45, zoom: 8 },
     camTarget: { x: 10, z: 12, zoom: 8, pitch: 34, yaw: 45 },
     camLock: null,
     topDown: false,
     flatTokens: false,
     version: 1,
-    _clampTarget() {},
+    _clampTarget() {
+      this.camTarget.x = Math.max(0, Math.min(this.cols, this.camTarget.x));
+      this.camTarget.z = Math.max(0, Math.min(this.rows, this.camTarget.z));
+    },
     _layout: []
   };
   const view = {
@@ -4632,18 +4752,23 @@ test("绝招电影舞台 DOM（SVG LUT 调色、四主题粒子、宽银幕瞬�
   const token = { id: "tok-dom", name: "东方不败", document: { id: "tok-dom" } };
 
   try {
+    renderer.maxH = 2;
+    renderer._layout.push({ t: { id: token.id }, base: [10, 0, 8], h: 1.8, w: 1 });
+
     // 1. 依次验证四套主题预设（ink / stars / sakura / thunder）的 SVG LUT、样式变量与分层绘制
     for (const presetId of ["ink", "stars", "sakura", "thunder"]) {
       ctxDrawCalls = 0;
       gradientCalls = 0;
       bezierCalls = 0;
       quadCalls = 0;
-      startUltimateStage(view, { token, moveName: "葵花宝典", durationMs: 1200, reduced: false, presetId });
+      const stage = startUltimateStage(view, { token, moveName: "葵花宝典", durationMs: 1200, reduced: false, presetId });
       assert.equal(root.classList.contains("xjzl-diorama-ult-cinematic"), true);
       const gradeId = root.getAttribute("data-xjzl-ult-grade");
       assert.ok(gradeId && gradeId.startsWith("xjzl-ult-grade-"));
       assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-svg").length, 1);
-      assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-style").length, 1);
+      const gradeStyles = root.querySelectorAll(".xjzl-diorama-ult-grade-style");
+      assert.equal(gradeStyles.length, 1);
+      assert.doesNotMatch(gradeStyles[0].textContent, /rdio-weather-tint|visibility:\s*hidden/, "保留原地图天气");
 
       const stageNodes = root.querySelectorAll(".xjzl-diorama-ult-stage");
       assert.equal(stageNodes.length, 1);
@@ -4657,13 +4782,34 @@ test("绝招电影舞台 DOM（SVG LUT 调色、四主题粒子、宽银幕瞬�
       assert.equal(stageEl.querySelectorAll(".xjzl-diorama-ult-bar--top").length, 1);
       const bottomBars = stageEl.querySelectorAll(".xjzl-diorama-ult-bar--bottom");
       assert.equal(bottomBars.length, 1);
-      assert.equal(bottomBars[0].querySelectorAll(".xjzl-diorama-ult-banner").length, 1);
+      assert.equal(bottomBars[0].querySelectorAll(".xjzl-diorama-ult-banner").length, 0);
+      const [banner] = stageEl.querySelectorAll(".xjzl-diorama-ult-banner");
+      assert.ok(stageEl.children.includes(banner), "侧边题名独立于底栏");
+      assert.equal(banner.querySelectorAll(".xjzl-diorama-ult-banner__move")[0].textContent, "葵花宝典");
+      assert.equal(banner.querySelectorAll(".xjzl-diorama-ult-banner__actor")[0].textContent, "东方不败");
 
+      const initial = { ...renderer.camTarget };
       // 冲刷两帧 RAF（含起手光刀耀斑与中景主题粒子）
       const t0 = performance.now();
       flushOneRafFrame(t0 + 90);
       assert.equal(stageEl.classList.contains("xjzl-diorama-ult-stage--visible"), true);
       flushOneRafFrame(t0 + 520);
+      assert.ok(renderer.camTarget.yaw > initial.yaw && renderer.camTarget.zoom < initial.zoom);
+      const yaw = renderer.camTarget.yaw * Math.PI / 180;
+      assert.ok(Math.abs((renderer.camTarget.x - 10) * Math.cos(yaw) - (renderer.camTarget.z - 8) * Math.sin(yaw)) < 1e-6);
+      if (presetId === "ink") {
+        stage.userInteracted = true;
+        renderer.camTarget.x = 5;
+        flushOneRafFrame(t0 + 820);
+        assert.equal(renderer.camTarget.x, 5, "手动接管后停止绕拍");
+      } else {
+        focusUltimateStageOnTargets(stage, [token], { fxMode: "ground" });
+        const impact = { ...renderer.camTarget };
+        assert.equal(stageEl.getAttribute("data-xjzl-ult-phase"), "impact");
+        assert.equal(impact.pitch, 42);
+        flushOneRafFrame(t0 + 820);
+        assert.deepEqual(renderer.camTarget, impact, "反打后不再绕拍施放者");
+      }
       assert.ok(ctxDrawCalls > 0, `${presetId} 应触发氛围粒子画布绘制`);
       assert.ok(gradientCalls > 0, `${presetId} 应创建渐变光刀/拖尾`);
       if (presetId === "sakura") assert.ok(bezierCalls > 0, "sakura 主题应绘制花瓣贝塞尔曲线");
@@ -4680,6 +4826,22 @@ test("绝招电影舞台 DOM（SVG LUT 调色、四主题粒子、宽银幕瞬�
       assert.equal(root.querySelectorAll(".xjzl-diorama-ult-grade-style").length, 0);
       assert.equal(root.querySelectorAll(".xjzl-diorama-ult-stage").length, 0);
     }
+
+    // 绕拍末段再次限位后仍按最终偏航保留施放者头顶留白。
+    renderer.maxH = 4;
+    renderer.camTarget = { x: 20, z: 20, zoom: 8, pitch: 34, yaw: 45 };
+    const edgeCaster = { id: "tok-edge-shot", name: "角落施法者", document: { id: "tok-edge-shot" } };
+    renderer._layout.push({ t: { id: edgeCaster.id }, base: [0, 0.8, 0], h: 1.35, hDraw: 1.35, w: 0.9 });
+    const edgeStage = startUltimateStage(view, { token: edgeCaster, durationMs: 1200 });
+    const edgeShotStart = performance.now();
+    flushOneRafFrame(edgeShotStart + 2100);
+    const endPitch = edgeStage.appliedCamera.pitch * Math.PI / 180;
+    const endYaw = renderer.camTarget.yaw * Math.PI / 180;
+    const headUp = -Math.sin(endPitch) * Math.sin(endYaw) * (0 - renderer.camTarget.x)
+      + Math.cos(endPitch) * (2.15 - renderer.maxH * 0.35)
+      - Math.sin(endPitch) * Math.cos(endYaw) * (0 - renderer.camTarget.z);
+    assert.ok(Math.abs(headUp) / renderer.camTarget.zoom < 0.82, "绕拍结束时施放者头顶应仍在可见区");
+    stopUltimateStage({ restoreCamera: false });
 
     // 2. 光敏/减弱动效模式：不挂载 SVG LUT、粒子/瞬闪，不启动粒子 RAF，不加滤镜、不动相机，且带 reduced 类名
     ctxDrawCalls = 0;
@@ -5132,6 +5294,9 @@ test("绝招目标位 3D 特效（upright 偏航矫正 / ground / 雪碧图 / �
           fxSize: 3.2,
           fxMode: "upright"
         });
+        const groundGoal = computeUltimateTargetsCameraGoal(view, [target1], { fxSize: 8, fxMode: "ground" });
+        assert.ok(groundGoal.zoom * 0.79 >= 4 * Math.sin(groundGoal.pitch * Math.PI / 180) + 0.35,
+          "大型贴地阵法的下沿应留在黑边以内");
         const multiGoal = computeUltimateTargetsCameraGoal(view, [target1, target2], {
           savedCamera: { x: 10, z: 12, zoom: 8, pitch: 38, yaw: 0 },
           fxSize: 3.2,

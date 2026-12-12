@@ -1084,7 +1084,7 @@
 
 /* 绝招电影舞台：冷玄墨 LUT 调色、中心清澈暗角、主题氛围粒子、宽银幕光斩瞬闪与黑边 */
 .xjzl-diorama-ult-cinematic > .rdio-canvas {
-  filter: contrast(1.24) saturate(0.56) brightness(0.84) hue-rotate(6deg) !important;
+  filter: contrast(1.16) saturate(0.82) brightness(0.96) !important;
   transition: filter 260ms ease-out;
 }
 
@@ -1096,6 +1096,28 @@
   z-index: 26;
   pointer-events: none;
   overflow: hidden;
+  container-type: size;
+}
+
+/* 侧逆光只染画面外围，避免与动作素材中的肤色和招式特效叠白。 */
+.xjzl-diorama-ult-stage[data-xjzl-ult-preset="ink"] {
+  --ult-shadow: 3, 12, 18;
+  --ult-light: 152, 222, 218;
+}
+
+.xjzl-diorama-ult-stage[data-xjzl-ult-preset="stars"] {
+  --ult-shadow: 6, 5, 32;
+  --ult-light: 139, 151, 255;
+}
+
+.xjzl-diorama-ult-stage[data-xjzl-ult-preset="sakura"] {
+  --ult-shadow: 26, 4, 25;
+  --ult-light: 255, 104, 154;
+}
+
+.xjzl-diorama-ult-stage[data-xjzl-ult-preset="thunder"] {
+  --ult-shadow: 0, 13, 29;
+  --ult-light: 44, 211, 255;
 }
 
 .xjzl-diorama-ult-vignette {
@@ -1103,8 +1125,9 @@
   inset: 0;
   opacity: 0;
   background:
-    radial-gradient(ellipse at 50% 50%, rgba(var(--xjzl-ult-accent-rgb), 0) 46%, rgba(var(--xjzl-ult-accent-rgb), 0.1) 82%, rgba(var(--xjzl-ult-accent-rgb), 0.18) 100%),
-    radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0) 36%, rgba(4, 7, 14, 0.5) 68%, rgba(4, 7, 14, 0.86) 100%);
+    radial-gradient(ellipse 66% 76% at 50% 44%, transparent 28%, rgba(var(--ult-shadow), 0.24) 56%, rgba(var(--ult-shadow), 0.64) 100%),
+    radial-gradient(ellipse 34% 45% at 74% 14%, rgba(var(--ult-light), 0.23), transparent 90%),
+    radial-gradient(ellipse 36% 35% at 23% 84%, rgba(var(--ult-light), 0.12), transparent 90%);
   transition: opacity 280ms ease-out;
 }
 
@@ -1125,8 +1148,8 @@
   opacity: 0;
   mix-blend-mode: screen;
   background: radial-gradient(
-    circle at 50% 50%,
-    rgba(255, 255, 255, 0.62) 0%,
+    ellipse 65% 24% at 50% 50%,
+    rgba(255, 255, 255, 0.42) 0%,
     rgba(var(--xjzl-ult-accent-rgb), 0.28) 38%,
     rgba(var(--xjzl-ult-accent-rgb), 0) 74%
   );
@@ -1142,7 +1165,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  height: clamp(44px, 10.5%, 104px);
+  height: 5.5%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1176,67 +1199,102 @@
   animation: xjzl-diorama-ult-flash-in 240ms ease-out forwards;
 }
 
+/* 反打时打开暗角给多目标让位，沿两侧短促亮起，避开受击点。 */
+.xjzl-diorama-ult-stage--visible[data-xjzl-ult-phase="impact"] .xjzl-diorama-ult-vignette {
+  opacity: 0.54;
+}
+
+.xjzl-diorama-ult-stage--visible[data-xjzl-ult-phase="impact"] .xjzl-diorama-ult-flash {
+  background: radial-gradient(ellipse at center, transparent 32%, rgba(var(--ult-light), 0.48) 70%, transparent);
+  animation: xjzl-diorama-ult-impact 340ms 90ms ease-out both;
+}
+
+@keyframes xjzl-diorama-ult-impact {
+  0% { opacity: 0; transform: scale(0.78); }
+  24% { opacity: 0.88; }
+  100% { opacity: 0; transform: scale(1.22); }
+}
+
 .xjzl-diorama-ult-stage--visible .xjzl-diorama-ult-bar {
   opacity: 1;
   transform: translateY(0);
 }
 
-/* 招式名与角色名嵌入底部黑边中央，不遮挡中间特写画幅 */
+/* 左侧留白题款，按舞台自身尺寸排版，避开底部快捷栏。 */
 .xjzl-diorama-ult-banner {
+  position: absolute;
+  z-index: 1;
+  left: 17%;
+  top: 15%;
+  height: 58%;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
-  max-width: min(86vw, 680px);
-  padding: 0 18px;
+  gap: 1cqh;
   opacity: 0;
-  transform: translateY(6px);
-  transition: opacity 240ms ease-out 60ms, transform 280ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
+  transform: translate(-50%, -4%) rotate(-5deg);
+  clip-path: inset(-20% -120% 120% -120%);
+  transition: clip-path 420ms cubic-bezier(.2,.75,.25,1) 65ms, opacity 160ms, transform 460ms ease-out;
+}
+
+.xjzl-diorama-ult-banner::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -9% -18%;
+  transform: rotate(9deg);
+  background: linear-gradient(92deg, transparent, #06111999 16%, #08131cc9 57%, #08131c82 87%, transparent);
+  clip-path: polygon(8% 93%, 13% 26%, 8% 47%, 16% 10%, 22% 14%, 23% 6%, 64% 0, 57% 5%, 91% 2%, 85% 22%, 96% 7%, 81% 92%, 74% 84%, 74% 94%, 48% 98%, 56% 93%, 23% 100%, 26% 91%);
 }
 
 .xjzl-diorama-ult-stage--visible .xjzl-diorama-ult-banner {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate(-50%, 0) rotate(-3deg);
+  clip-path: inset(-20% -120% -20% -120%);
 }
 
-.xjzl-diorama-ult-banner__actor {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 0.78rem;
-  letter-spacing: 0.16em;
-  color: rgba(var(--xjzl-ult-accent-rgb), 0.88);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92);
-  white-space: nowrap;
-}
-
-.xjzl-diorama-ult-banner__actor:not(:empty)::before,
-.xjzl-diorama-ult-banner__actor:not(:empty)::after {
-  content: "";
-  width: 24px;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(var(--xjzl-ult-accent-rgb), 0), rgba(var(--xjzl-ult-accent-rgb), 0.72));
-}
-
-.xjzl-diorama-ult-banner__actor:not(:empty)::after {
-  background: linear-gradient(90deg, rgba(var(--xjzl-ult-accent-rgb), 0.72), rgba(var(--xjzl-ult-accent-rgb), 0));
-}
-
+.xjzl-diorama-ult-banner__actor,
 .xjzl-diorama-ult-banner__move {
-  font-size: clamp(1.18rem, 2.2vw, 1.56rem);
-  font-weight: 700;
-  letter-spacing: 0.34em;
-  color: #f6f9ff;
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.94), 0 0 18px rgba(var(--xjzl-ult-accent-rgb), 0.48);
+  writing-mode: vertical-rl;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: letter-spacing 360ms cubic-bezier(0.22, 1, 0.36, 1) 40ms;
+  max-height: 100%;
+  line-height: 1.16;
 }
 
-.xjzl-diorama-ult-stage--visible .xjzl-diorama-ult-banner__move {
-  letter-spacing: 0.2em;
+.xjzl-diorama-ult-banner__actor:empty,
+.xjzl-diorama-ult-banner__move:empty {
+  display: none;
+}
+
+.xjzl-diorama-ult-banner__actor {
+  align-self: flex-end;
+  margin-bottom: 7cqh;
+  max-height: 42cqh;
+  padding: 0.3em 0.1em;
+  background: #992919;
+  border: 1px solid #ec966e;
+  outline: 2px solid #921e14;
+  border-radius: 3px;
+  color: #fff0c9;
+  font: 400 min(3.35cqh, 3.8cqw) / 1.12 "Ma Shan Zheng", KaiTi, serif;
+  letter-spacing: 0.1em;
+  transform: rotate(5deg);
+  box-shadow: 0 2px 12px #160405;
+}
+
+.xjzl-diorama-ult-banner__move {
+  padding: 0.14em 0.06em;
+  box-sizing: border-box;
+  font: 400 min(10cqw, max(2.6cqh, 49cqh / var(--move-length, 4))) / 1.14 "Zhi Mang Xing", "Ma Shan Zheng", KaiTi, serif;
+  letter-spacing: 0.05em;
+  color: #fff1ca;
+  text-shadow: 1px 2px 0 #957043, 0 2px 0.09em #090d12, 0 0 0.13em #ffa84969;
+}
+
+.xjzl-diorama-ult-stage--visible[data-xjzl-ult-phase="impact"] .xjzl-diorama-ult-banner {
+  opacity: 0;
+  transition: opacity 160ms;
 }
 
 .xjzl-diorama-ult-stage--reduced .xjzl-diorama-ult-vignette,
@@ -1244,8 +1302,7 @@
 .xjzl-diorama-ult-stage--reduced .xjzl-diorama-ult-banner,
 .xjzl-diorama-ult-stage--reduced .xjzl-diorama-ult-banner__move {
   transition: opacity 120ms linear;
-  transform: none;
-  letter-spacing: 0.2em;
+  clip-path: none;
 }
 
 .xjzl-diorama-ult-stage--reduced .xjzl-diorama-ult-flash {
@@ -1264,8 +1321,7 @@
   .xjzl-diorama-ult-banner,
   .xjzl-diorama-ult-banner__move {
     transition: opacity 120ms linear;
-    transform: none;
-    letter-spacing: 0.2em;
+    clip-path: none;
   }
 
   .xjzl-diorama-ult-flash {

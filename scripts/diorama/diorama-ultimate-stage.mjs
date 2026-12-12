@@ -1,4 +1,5 @@
 import { MODULE_ID } from "../props/props-data.mjs";
+import { clampActionScale, computeActionStandeeSize, getActiveDioramaActionState } from "./diorama-action-sprites.mjs";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const STAGE_CLASS = "xjzl-diorama-ult-stage";
@@ -20,12 +21,10 @@ function clampStageGuardDurationMs(durationMs) {
 }
 const TAU = Math.PI * 2;
 
-const ULTIMATE_TARGET_PITCH = 20;
+const ULTIMATE_CASTER_PITCH = 20;
 const ULTIMATE_YAW_OFFSET_DEG = 12;
-const ULTIMATE_ZOOM_MIN = 1.35;
-const ULTIMATE_ZOOM_MAX = 3.2;
+const ULTIMATE_ZOOM_MIN = 0.86;
 const BURST_DURATION_MS = 460;
-const PULSE_PERIOD_MS = 1100;
 
 /**
  * 绝招电影舞台四套东方武侠意境主题（冷玄墨阴影 + 高对比通透高光，零发黄）：
@@ -40,11 +39,11 @@ export const ULTIMATE_STAGE_THEMES = Object.freeze({
     accent: "#dfe8f2",
     accentRgb: "223, 232, 242",
     streakRgb: "232, 242, 255",
-    sat: 0.44,
+    sat: 0.74,
     curves: Object.freeze({
-      R: "0.008 0.068 0.215 0.470 0.785 0.992",
-      G: "0.014 0.088 0.252 0.515 0.818 1",
-      B: "0.024 0.118 0.305 0.575 0.855 1"
+      R: "0.008 0.054 0.204 0.525 0.873 1",
+      G: "0.014 0.082 0.257 0.566 0.886 1",
+      B: "0.024 0.104 0.286 0.593 0.902 1"
     })
   }),
   stars: Object.freeze({
@@ -52,7 +51,7 @@ export const ULTIMATE_STAGE_THEMES = Object.freeze({
     accent: "#b8d7ff",
     accentRgb: "184, 215, 255",
     streakRgb: "198, 226, 255",
-    sat: 0.48,
+    sat: 0.82,
     curves: Object.freeze({
       R: "0.006 0.058 0.195 0.445 0.765 0.978",
       G: "0.014 0.086 0.250 0.520 0.828 0.996",
@@ -64,11 +63,11 @@ export const ULTIMATE_STAGE_THEMES = Object.freeze({
     accent: "#f2c6d4",
     accentRgb: "242, 198, 212",
     streakRgb: "250, 218, 230",
-    sat: 0.52,
+    sat: 0.88,
     curves: Object.freeze({
-      R: "0.014 0.084 0.255 0.535 0.845 1",
+      R: "0.021 0.101 0.318 0.617 0.918 1",
       G: "0.010 0.070 0.215 0.465 0.770 0.962",
-      B: "0.024 0.112 0.285 0.545 0.835 0.985"
+      B: "0.046 0.146 0.330 0.568 0.821 0.992"
     })
   }),
   thunder: Object.freeze({
@@ -76,11 +75,11 @@ export const ULTIMATE_STAGE_THEMES = Object.freeze({
     accent: "#a9dcff",
     accentRgb: "169, 220, 255",
     streakRgb: "190, 236, 255",
-    sat: 0.42,
+    sat: 0.79,
     curves: Object.freeze({
       R: "0.004 0.050 0.180 0.425 0.755 0.972",
-      G: "0.015 0.092 0.268 0.548 0.852 1",
-      B: "0.030 0.138 0.355 0.652 0.922 1"
+      G: "0.018 0.109 0.307 0.615 0.929 1",
+      B: "0.027 0.132 0.332 0.628 0.945 1"
     })
   })
 });
@@ -228,7 +227,7 @@ function drawFourPointStar(ctx, cx, cy, r, color, alpha) {
 /**
  * 绘制绝招四层电影级氛围特效：
  * 1. 起手 460ms 宽银幕水平光刀耀斑（Anamorphic Streak）+ 外圈高速破空线；
- * 2. 周期呼吸气浪涟漪；
+ * 2. 由下而上的金箔碎屑；
  * 3. 按主题定制的中景意境粒子（飞白剑意 / 流星四芒 / 3D 翻飞残樱 / 边缘裂雷）；
  * 4. 边缘大尺寸景深虚化光斑；全程严格避让画面中央主角区域。
  */
@@ -240,11 +239,12 @@ function drawUltimateAtmosphere(ctx, width, height, elapsedMs, theme = ULTIMATE_
   const streakRgb = theme.streakRgb || theme.accentRgb || "223, 232, 242";
   const accentRgb = theme.accentRgb || "223, 232, 242";
 
-  // 1. 起手 460ms：变形宽银幕水平光刀耀斑 + 扩散气环 + 外圈破空速度线
+  // 1. 起手 460ms：变形宽银幕水平光刀耀斑 + 外圈破空速度线
   if (elapsedMs >= 0 && elapsedMs <= BURST_DURATION_MS) {
     const q = elapsedMs / BURST_DURATION_MS;
     const ease = 1 - Math.pow(1 - q, 3);
-    const fade = (1 - q) * (1 - q);
+    // 等舞台淡入后再让锋芒达到峰值，避免起手亮点都落在透明帧里。
+    const fade = Math.min(1, q / 0.28) * Math.pow(Math.min(1, (1 - q) / 0.72), 2);
     const cy = height * 0.5;
     const halfSpan = width * (0.18 + 0.44 * ease);
 
@@ -279,19 +279,13 @@ function drawUltimateAtmosphere(ctx, width, height, elapsedMs, theme = ULTIMATE_
       ]
     );
 
-    const maxR = Math.hypot(width, height) * 0.52;
-    const ringR = Math.max(28, maxR * (0.18 + 0.82 * ease));
-    ctx.strokeStyle = `rgba(${streakRgb}, ${(0.48 * fade).toFixed(3)})`;
-    ctx.lineWidth = Math.max(1.2, (2.6 - 1.6 * ease) * scale);
-    ctx.beginPath();
-    ctx.arc(width * 0.5, cy, ringR, 0, TAU);
-    ctx.stroke();
-
+    // 破空线沿画幅向外掠过，保留脚下地格和角色轮廓。
     for (const s of ATMOSPHERE_SET.burstLines) {
-      const r0 = maxR * (s.inner + 0.16 * ease);
-      const r1 = maxR * (s.outer + 0.12 * ease);
       const cos = Math.cos(s.angle);
       const sin = Math.sin(s.angle);
+      const edge = 0.5 / Math.max(Math.abs(cos) / width, Math.abs(sin) / height);
+      const r0 = edge * (s.inner + 0.21 * ease);
+      const r1 = edge * (s.outer + 0.13 * ease);
       ctx.strokeStyle = `rgba(${streakRgb}, ${(s.alpha * fade).toFixed(3)})`;
       ctx.lineWidth = s.width * scale;
       ctx.beginPath();
@@ -302,21 +296,18 @@ function drawUltimateAtmosphere(ctx, width, height, elapsedMs, theme = ULTIMATE_
     ctx.restore();
   }
 
-  // 2. 周期呼吸气浪涟漪（极轻薄外扩，营造内力场感）
-  const pulsePhase = (elapsedMs % PULSE_PERIOD_MS) / PULSE_PERIOD_MS;
-  if (pulsePhase > 0.08) {
-    const pq = (pulsePhase - 0.08) / 0.92;
-    const pFade = Math.sin(pq * Math.PI) * 0.22 * fadeIn;
-    const pRadius = Math.hypot(width, height) * (0.24 + 0.34 * pq);
-    ctx.save();
-    ctx.globalCompositeOperation = "lighter";
-    ctx.strokeStyle = `rgba(${accentRgb}, ${pFade.toFixed(3)})`;
-    ctx.lineWidth = 1.2 * scale;
+  // 金箔从两侧升起，避开素材自身的光环。
+  ctx.save();
+  ctx.fillStyle = "#ffdc90";
+  for (const p of ATMOSPHERE_SET.starMotes) {
+    const x = (p.x + Math.sin(p.phase + t) * 0.035) * width;
+    const y = ((p.y + t * p.vy * 1.8) % 1 + 1) % 1 * height;
+    ctx.globalAlpha = fadeIn * centerClearanceAlpha(x, y, width, height) * (0.56 + 0.38 * Math.sin(p.phase + t * 3));
     ctx.beginPath();
-    ctx.arc(width * 0.5, height * 0.5, pRadius, 0, TAU);
-    ctx.stroke();
-    ctx.restore();
+    ctx.ellipse(x, y, scale * 0.85, p.size * scale * 0.75, 0.8 + Math.sin(p.phase + t), 0, TAU);
+    ctx.fill();
   }
+  ctx.restore();
 
   // 3. 主题中景动态粒子
   if (theme.id === "sakura") {
@@ -486,7 +477,7 @@ function drawUltimateAtmosphere(ctx, width, height, elapsedMs, theme = ULTIMATE_
   ctx.restore();
 }
 
-function startUltimateAtmosphereLoop(canvasEl, view, { reduced = false, theme = ULTIMATE_STAGE_THEMES.ink } = {}) {
+function startUltimateAtmosphereLoop(canvasEl, view, { reduced = false, theme = ULTIMATE_STAGE_THEMES.ink, onFrame } = {}) {
   if (
     reduced
     || !canvasEl
@@ -516,7 +507,9 @@ function startUltimateAtmosphereLoop(canvasEl, view, { reduced = false, theme = 
         canvasEl.height = bh;
       }
       ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
-      drawUltimateAtmosphere(ctx, width, height, (Number(now) || performance.now()) - startedAt, theme);
+      const elapsed = Math.max(0, (Number(now) || performance.now()) - startedAt);
+      onFrame?.(elapsed);
+      drawUltimateAtmosphere(ctx, width, height, elapsed, theme);
     }
     if (active) {
       rafId = globalThis.requestAnimationFrame(frame);
@@ -571,9 +564,6 @@ function createColorGradeArtifacts(root, theme) {
   styleEl.textContent = `
     .rdio-root[${ROOT_GRADE_ATTR}="${gradeId}"].${ROOT_CINEMATIC_CLASS} > .rdio-canvas {
       filter: url(#${gradeId}) !important;
-    }
-    .rdio-root[${ROOT_GRADE_ATTR}="${gradeId}"].${ROOT_CINEMATIC_CLASS} .rdio-weather-tint {
-      visibility: hidden !important;
     }
   `;
 
@@ -678,11 +668,62 @@ function applyVerticalCameraFocus(center, { layoutEntry = null, baseY = NaN, foc
   return { x, z };
 }
 
+/** Rutz 会将焦点限制在地图内；按限位后的焦点估算投影包络所需的正交半屏高度。 */
+function fitCameraZoomToPoints(points, { x, z, renderer, pitch, yaw, aspect, margin = 0.82 } = {}) {
+  if (!points.length || !Number.isFinite(x) || !Number.isFinite(z)
+    || !Number.isFinite(pitch) || !Number.isFinite(yaw) || !(aspect > 0)) return 0;
+  const pitchRad = pitch * DEG_TO_RAD;
+  const yawRad = yaw * DEG_TO_RAD;
+  const right = [Math.cos(yawRad), 0, -Math.sin(yawRad)];
+  const up = [-Math.sin(pitchRad) * Math.sin(yawRad), Math.cos(pitchRad), -Math.sin(pitchRad) * Math.cos(yawRad)];
+  const targetY = Number(renderer?.maxH) * 0.35;
+  if (!Number.isFinite(targetY)) return 0;
+
+  let halfRight = 0;
+  let halfUp = 0;
+  for (const point of points) {
+    const dx = point.x - x;
+    const dy = point.y - targetY;
+    const dz = point.z - z;
+    halfRight = Math.max(halfRight, Math.abs(dx * right[0] + dz * right[2]) + (point.radiusRight || 0));
+    halfUp = Math.max(halfUp, Math.abs(dx * up[0] + dy * up[1] + dz * up[2]) + (point.radiusUp || 0));
+  }
+  return Math.max(halfUp, halfRight / aspect) / margin;
+}
+
+function clampCameraFocus(renderer, x, z) {
+  const cols = Number(renderer?.cols);
+  const rows = Number(renderer?.rows);
+  return {
+    x: Number.isFinite(cols) ? Math.max(0, Math.min(cols, x)) : x,
+    z: Number.isFinite(rows) ? Math.max(0, Math.min(rows, z)) : z
+  };
+}
+
+function getUltimateStandeeMetrics(renderer, token, layoutEntry, actionScale) {
+  const stretch = typeof renderer?.standeeStretch === "function"
+    ? Math.max(0.2, Number(renderer.standeeStretch()) || 1)
+    : 1;
+  const rawDrawH = Number(layoutEntry?.hDraw ?? layoutEntry?.h);
+  const hasHeight = Number.isFinite(rawDrawH) && rawDrawH > 0;
+  const action = getActiveDioramaActionState(token?.document?.id ?? token?.id);
+  const media = action?.slot === "ultimate" ? action.entry : null;
+  // 视频确认播放时这一帧可能已经换装，避免再次叠加槽位缩放。
+  const drawn = media?.tex && layoutEntry?.rec?.tex === media.tex;
+  const scale = drawn ? 1 : clampActionScale(actionScale);
+  const baseH = hasHeight ? rawDrawH / stretch : 1.35;
+  const standeeH = baseH * scale;
+  const standeeW = !drawn && media?.w > 0 && media?.h > 0
+    ? computeActionStandeeSize(baseH, media.w / (action.sheet?.cols || 1), media.h / (action.sheet?.rows || 1), scale).w
+    : (Number(layoutEntry?.w) || baseH * 0.85) * scale;
+  return { hasHeight, standeeH, standeeW };
+}
+
 /**
  * 计算绝招特写镜头目标参数 `{ x, z, zoom, pitch, yaw }`。
  * 根据立牌身高/宽幅与绝招槽缩放深度拉近焦距、压低机位并轻微斜切偏航；
  * 当渲染器提供完整的 3D 高度基准（`maxH`、立牌底面高度 `base[1]` 与相机航向/俯仰角）时，
- * 沿新视线方向对 Rutz 正交焦点的 `maxH * 0.35` 做垂直投影补偿，使角色胸口严格落于屏幕中心。
+ * 沿新视线方向对 Rutz 正交焦点的 `maxH * 0.35` 做垂直投影补偿，使动作画幅略高于中心，为底部战斗面板留白。
  */
 export function computeUltimateCameraGoal(view, token, { savedCamera = null, actionScale = 1 } = {}) {
   const renderer = view?.renderer ?? null;
@@ -691,7 +732,7 @@ export function computeUltimateCameraGoal(view, token, { savedCamera = null, act
 
   const rawBasePitch = savedCamera?.pitch ?? renderer?.camTarget?.pitch;
   const pitch = Number.isFinite(rawBasePitch)
-    ? Math.max(18, Math.min(Number(rawBasePitch), ULTIMATE_TARGET_PITCH))
+    ? Math.max(18, Math.min(Number(rawBasePitch), ULTIMATE_CASTER_PITCH))
     : undefined;
 
   const rawBaseYaw = savedCamera?.yaw ?? renderer?.camTarget?.yaw;
@@ -699,38 +740,36 @@ export function computeUltimateCameraGoal(view, token, { savedCamera = null, act
     ? Number(rawBaseYaw) + ULTIMATE_YAW_OFFSET_DEG
     : undefined;
 
-  const stretch = typeof renderer?.standeeStretch === "function"
-    ? Math.max(0.2, Number(renderer.standeeStretch()) || 1)
-    : 1;
-  const rawDrawH = Number(layoutEntry?.hDraw ?? layoutEntry?.h);
-  const standeeH = Number.isFinite(rawDrawH) && rawDrawH > 0 ? rawDrawH / stretch : 1.35;
-  const rawW = Number(layoutEntry?.w);
-  const standeeW = Number.isFinite(rawW) && rawW > 0 ? rawW : standeeH * 0.85;
+  const { hasHeight, standeeH, standeeW } = getUltimateStandeeMetrics(renderer, token, layoutEntry, actionScale);
 
   const rawBaseZoom = savedCamera?.zoom ?? renderer?.camTarget?.zoom;
+  const canvasEl = view?.canvas ?? renderer?.canvas;
+  const cw = Number(canvasEl?.clientWidth);
+  const ch = Number(canvasEl?.clientHeight);
+  const aspect = cw > 0 && ch > 0 ? cw / ch : 16 / 9;
   let zoom;
   if (Number.isFinite(rawBaseZoom) && rawBaseZoom > 0) {
-    const effScale = Math.min(2.0, Math.max(1, Number(actionScale) || 1));
-    const canvasEl = view?.canvas ?? renderer?.canvas;
-    const cw = Number(canvasEl?.clientWidth);
-    const ch = Number(canvasEl?.clientHeight);
-    const aspect = Number.isFinite(cw) && cw > 0 && Number.isFinite(ch) && ch > 0 ? cw / ch : 16 / 9;
-    const zoomByHeight = Math.max(ULTIMATE_ZOOM_MIN, standeeH * effScale * 0.90);
-    const zoomByWidth = (standeeW * effScale * 0.60) / Math.max(0.6, aspect);
-    const idealZoom = Math.min(ULTIMATE_ZOOM_MAX, Math.max(zoomByHeight, zoomByWidth));
-    zoom = Math.min(Number(rawBaseZoom), idealZoom);
+    // 正交 zoom 为半屏高度。给上下黑边和后续绕拍留白，宽幅动作优先保证横向完整。
+    zoom = Math.max(ULTIMATE_ZOOM_MIN, standeeH * 0.83, standeeW * 0.63 / aspect);
   }
 
-  const focusOffsetY = Number.isFinite(rawDrawH) && rawDrawH > 0 ? standeeH * 0.48 : 0;
-  const { x, z } = applyVerticalCameraFocus(center, {
+  const focus = applyVerticalCameraFocus(center, {
     layoutEntry,
-    focusOffsetY: Number.isFinite(layoutEntry?.base?.[1]) && Number.isFinite(rawDrawH) && rawDrawH > 0 ? focusOffsetY : NaN,
-    baseY: Number.isFinite(rawDrawH) && rawDrawH > 0 ? Number(layoutEntry?.base?.[1]) : NaN,
+    focusOffsetY: hasHeight ? standeeH * 0.40 : NaN,
     renderer,
     savedCamera,
     pitch,
     yaw
   });
+  const { x, z } = clampCameraFocus(renderer, focus.x, focus.z);
+  if (Number.isFinite(zoom) && hasHeight && Number.isFinite(layoutEntry?.base?.[1])) {
+    const width = standeeW * 0.5;
+    const fitZoom = fitCameraZoomToPoints([
+      { x: center.x, y: Number(layoutEntry.base[1]), z: center.z, radiusRight: width },
+      { x: center.x, y: Number(layoutEntry.base[1]) + standeeH, z: center.z, radiusRight: width }
+    ], { x, z, renderer, pitch, yaw, aspect });
+    zoom = Math.max(zoom, fitZoom);
+  }
 
   return { x, z, zoom, pitch, yaw };
 }
@@ -745,13 +784,30 @@ export function computeUltimateTargetsCameraGoal(
   { savedCamera = null, fxSize = 2.5, fxMode = "upright" } = {}
 ) {
   const renderer = view?.renderer ?? null;
+  const stretch = typeof renderer?.standeeStretch === "function"
+    ? Math.max(0.2, Number(renderer.standeeStretch()) || 1)
+    : 1;
+  const rawBasePitch = savedCamera?.pitch ?? renderer?.camTarget?.pitch;
+  // Rutz 以 1/cos(pitch) 拉伸立牌，切镜目标的包络需按目标俯角换算。
+  const pitch = Number.isFinite(rawBasePitch)
+    ? (fxMode === "ground" ? 42 : 24)
+    : undefined;
+  const targetStretch = Number.isFinite(pitch)
+    ? Math.min(1.6, 1 / Math.max(0.2, Math.cos(pitch * DEG_TO_RAD)))
+    : stretch;
   const resolved = [];
   for (const tok of Array.isArray(targetTokens) ? targetTokens : []) {
     if (!tok || tok.destroyed) continue;
     const layoutEntry = findTokenLayoutEntry(renderer, tok);
     const center = readTokenCellCenter(view, tok, layoutEntry);
     if (center && Number.isFinite(center.x) && Number.isFinite(center.z)) {
-      resolved.push({ tok, layoutEntry, center });
+      const rawDrawH = Number(layoutEntry?.hDraw ?? layoutEntry?.h);
+      const baseHeight = Number.isFinite(rawDrawH) && rawDrawH > 0 ? rawDrawH / stretch : 1.35;
+      const height = baseHeight * targetStretch;
+      const rawWidth = Number(layoutEntry?.w);
+      const width = Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : height * 0.85;
+      const baseY = Number(layoutEntry?.base?.[1]);
+      resolved.push({ center, baseY, height, width });
     }
   }
   if (resolved.length === 0) return {};
@@ -764,34 +820,22 @@ export function computeUltimateTargetsCameraGoal(
   let baseYCount = 0;
   let maxHVal = 0;
   let maxWVal = 0;
-  const stretch = typeof renderer?.standeeStretch === "function"
-    ? Math.max(0.2, Number(renderer.standeeStretch()) || 1)
-    : 1;
 
   for (const item of resolved) {
     minX = Math.min(minX, item.center.x);
     maxX = Math.max(maxX, item.center.x);
     minZ = Math.min(minZ, item.center.z);
     maxZ = Math.max(maxZ, item.center.z);
-    const rawDrawH = Number(item.layoutEntry?.hDraw ?? item.layoutEntry?.h);
-    const hVal = Number.isFinite(rawDrawH) && rawDrawH > 0 ? rawDrawH / stretch : 1.35;
-    const rawW = Number(item.layoutEntry?.w);
-    const wVal = Number.isFinite(rawW) && rawW > 0 ? rawW : hVal * 0.85;
-    maxHVal = Math.max(maxHVal, hVal);
-    maxWVal = Math.max(maxWVal, wVal);
-    const by = Number(item.layoutEntry?.base?.[1]);
-    if (Number.isFinite(by)) {
-      baseYSum += by;
+    maxHVal = Math.max(maxHVal, item.height);
+    maxWVal = Math.max(maxWVal, item.width);
+    if (Number.isFinite(item.baseY)) {
+      baseYSum += item.baseY;
       baseYCount++;
     }
   }
 
   const center = { x: (minX + maxX) * 0.5, z: (minZ + maxZ) * 0.5 };
-  const rawBasePitch = savedCamera?.pitch ?? renderer?.camTarget?.pitch;
-  const pitch = Number.isFinite(rawBasePitch)
-    ? Math.max(18, Math.min(Number(rawBasePitch), ULTIMATE_TARGET_PITCH))
-    : undefined;
-
+  // 贴地阵法抬高机位，避免圆形阵纹在低角度下压成细线。
   const rawBaseYaw = savedCamera?.yaw ?? renderer?.camTarget?.yaw;
   const yaw = Number.isFinite(rawBaseYaw)
     ? Number(rawBaseYaw) - ULTIMATE_YAW_OFFSET_DEG * 0.75
@@ -799,31 +843,29 @@ export function computeUltimateTargetsCameraGoal(
 
   const safeFxSize = Math.max(0.8, Math.min(8, Number(fxSize) || 2.5));
   const rawBaseZoom = savedCamera?.zoom ?? renderer?.camTarget?.zoom;
+  const canvasEl = view?.canvas ?? renderer?.canvas;
+  const cw = Number(canvasEl?.clientWidth);
+  const ch = Number(canvasEl?.clientHeight);
+  const aspect = cw > 0 && ch > 0 ? cw / ch : 16 / 9;
   let zoom;
   if (Number.isFinite(rawBaseZoom) && rawBaseZoom > 0) {
-    const canvasEl = view?.canvas ?? renderer?.canvas;
-    const cw = Number(canvasEl?.clientWidth);
-    const ch = Number(canvasEl?.clientHeight);
-    const aspect = Number.isFinite(cw) && cw > 0 && Number.isFinite(ch) && ch > 0 ? cw / ch : 16 / 9;
     if (resolved.length === 1) {
-      const spanH = Math.max(maxHVal, fxMode === "ground" ? maxHVal * 1.25 : safeFxSize * 0.9);
-      const spanW = Math.max(maxWVal, safeFxSize * 1.1);
-      const zoomByH = Math.max(ULTIMATE_ZOOM_MIN * 1.15, spanH * 1.05);
-      const zoomByW = (spanW * 0.75) / Math.max(0.6, aspect);
-      const idealZoom = Math.min(3.8, Math.max(zoomByH, zoomByW));
-      zoom = Math.min(Number(rawBaseZoom), idealZoom);
+      const ground = fxMode === "ground";
+      // 地面特效的纵深按俯角投影，并为焦点与地面间的高度差留出下缘。
+      const spanH = ground
+        ? Math.max(maxHVal * 1.25, safeFxSize * Math.sin((pitch ?? 42) * DEG_TO_RAD) + 0.7)
+        : Math.max(maxHVal, safeFxSize);
+      const spanW = Math.max(maxWVal, safeFxSize);
+      zoom = Math.max(1.35, spanH * (ground ? 0.76 : 0.88), spanW * 0.64 / aspect);
     } else {
-      const groupSpan = Math.max(maxX - minX, maxZ - minZ) + safeFxSize * 1.2;
-      const idealZoom = Math.max(2.0, Math.min(9.5, groupSpan * 0.78));
-      zoom = Number(rawBaseZoom) >= idealZoom
-        ? idealZoom
-        : Math.max(Number(rawBaseZoom), Math.min(9.5, groupSpan * 0.85));
+      // 多目标按最终偏航、俯角投影，避免地图轴向跨度无法代表屏幕包络。
+      zoom = 2;
     }
   }
 
   const avgBaseY = baseYCount > 0 ? baseYSum / baseYCount : NaN;
   const focusOffsetY = fxMode === "ground" ? 0.35 : maxHVal * 0.48;
-  const { x, z } = applyVerticalCameraFocus(center, {
+  const focus = applyVerticalCameraFocus(center, {
     baseY: avgBaseY,
     focusOffsetY,
     renderer,
@@ -831,6 +873,32 @@ export function computeUltimateTargetsCameraGoal(
     pitch,
     yaw
   });
+  const { x, z } = clampCameraFocus(renderer, focus.x, focus.z);
+  if (Number.isFinite(zoom) && resolved.length > 1) {
+    const ground = fxMode === "ground";
+    const effectHalfSpan = safeFxSize * 0.5;
+    const effectPoints = resolved.map(item => {
+      const y = Number.isFinite(item.baseY) ? item.baseY : (baseYCount ? avgBaseY : 0);
+      return {
+        x: item.center.x,
+        y: ground ? y : y + item.height * 0.5,
+        z: item.center.z,
+        radiusRight: effectHalfSpan,
+        // Rutz 将 upright 的平面直接投到屏幕 right/up；ground 仍需按俯角压缩纵深。
+        radiusUp: effectHalfSpan * (ground ? Math.sin((pitch ?? 42) * DEG_TO_RAD) : 1)
+      };
+    });
+    const standeePoints = resolved.flatMap(item => {
+      const y = Number.isFinite(item.baseY) ? item.baseY : (baseYCount ? avgBaseY : 0);
+      const point = { x: item.center.x, z: item.center.z, radiusRight: item.width * 0.5 };
+      return [{ ...point, y }, { ...point, y: y + item.height }];
+    });
+    zoom = Math.max(
+      zoom,
+      fitCameraZoomToPoints(effectPoints, { x, z, renderer, pitch, yaw, aspect }),
+      fitCameraZoomToPoints(standeePoints, { x, z, renderer, pitch, yaw, aspect })
+    );
+  }
 
   return { x, z, zoom, pitch, yaw };
 }
@@ -846,7 +914,7 @@ function appendNodes(parent, ...nodes) {
   }
 }
 
-function createUltimateStageElement(root, view, actorName, moveName, { reduced = false, theme = ULTIMATE_STAGE_THEMES.ink } = {}) {
+function createUltimateStageElement(root, view, actorName, moveName, { reduced = false, theme = ULTIMATE_STAGE_THEMES.ink, onFrame } = {}) {
   if (!root || typeof globalThis.document?.createElement !== "function") {
     return { stageEl: null, stopFx: () => {}, removeGrade: () => {} };
   }
@@ -894,7 +962,8 @@ function createUltimateStageElement(root, view, actorName, moveName, { reduced =
     moveEl.textContent = moveName || "";
 
     appendNodes(bannerEl, actorEl, moveEl);
-    appendNodes(bottomBarEl, bannerEl);
+    bannerEl.style?.setProperty?.("--move-length", String(Math.max(4, Array.from(moveName).length)));
+    appendNodes(stageEl, bannerEl);
   }
 
   if (fxCanvasEl && flashEl) {
@@ -910,7 +979,7 @@ function createUltimateStageElement(root, view, actorName, moveName, { reduced =
     root.classList?.add?.(ROOT_CINEMATIC_CLASS);
   }
 
-  const stopFx = startUltimateAtmosphereLoop(fxCanvasEl, view, { reduced, theme });
+  const stopFx = startUltimateAtmosphereLoop(fxCanvasEl, view, { reduced, theme, onFrame });
 
   if (typeof globalThis.requestAnimationFrame === "function") {
     globalThis.requestAnimationFrame(() => {
@@ -951,9 +1020,48 @@ function approxEqualCam(a, b) {
   return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 1e-3;
 }
 
+/** 利用 Rutz 自带阻尼先快速入镜，再沿施放者等高弧线缓推，保持投影焦点不漂移。 */
+function advanceCasterShot(stage, elapsed) {
+  const shot = stage.shot;
+  if (!shot || activeStage !== stage || elapsed < 170) return;
+  const { renderer, appliedCamera } = stage;
+  const cam = renderer.camTarget;
+  if (stage.userInteracted || !canAdjustUltimateCamera(renderer)
+    || Object.keys(appliedCamera).some(key => !approxEqualCam(cam[key], appliedCamera[key]))) {
+    stage.shot = null;
+    return;
+  }
+  const { origin, center, duration } = shot;
+  const q = Math.min(1, (elapsed - 170) / duration);
+  const ease = q * q * (3 - 2 * q);
+  const angle = 7 * ease * DEG_TO_RAD;
+  const dx = origin.x - center.x;
+  const dz = origin.z - center.z;
+  cam.x = center.x + dx * Math.cos(angle) + dz * Math.sin(angle);
+  cam.z = center.z + dz * Math.cos(angle) - dx * Math.sin(angle);
+  cam.yaw = origin.yaw + 7 * ease;
+  cam.zoom = origin.zoom * (1 - 0.095 * ease);
+  renderer._clampTarget?.();
+  if (shot.points?.length) {
+    const fitZoom = fitCameraZoomToPoints(shot.points, {
+      x: cam.x,
+      z: cam.z,
+      renderer,
+      pitch: Number(cam.pitch),
+      yaw: Number(cam.yaw),
+      aspect: shot.aspect
+    });
+    cam.zoom = Math.max(cam.zoom, fitZoom);
+  }
+  stage.appliedCamera = snapshotCamTarget(cam);
+  if (Number.isFinite(renderer.version)) renderer.version++;
+  stage.view._wakeAt = performance.now();
+  if (q === 1) stage.shot = null;
+}
+
 /**
  * 启动 2.5D 绝招电影舞台：挂载上下宽银幕黑边、中心通透冷玄暗角、SVG 电影 LUT 调色滤镜、
- * 主题四层氛围粒子与宽银幕光斩瞬闪，将角色名与招式名嵌入底边，并在允许时特写聚焦施放者。
+ * 主题四层氛围粒子与宽银幕光斩瞬闪，在左侧竖排题名，并在允许时特写聚焦施放者。
  */
 export function startUltimateStage(
   view,
@@ -993,11 +1101,33 @@ export function startUltimateStage(
     view._wakeAt = performance.now();
   }
 
+  const safeDuration = clampStageGuardDurationMs(durationMs);
+  const center = appliedCamera && readTokenCellCenter(view, token);
+  const shotLayout = center && findTokenLayoutEntry(renderer, token);
+  const shotMetrics = shotLayout && getUltimateStandeeMetrics(renderer, token, shotLayout, actionScale);
+  const shotBaseY = Number(shotLayout?.base?.[1]);
+  const shotCanvas = view?.canvas ?? renderer?.canvas;
+  const shotWidth = Number(shotCanvas?.clientWidth);
+  const shotHeight = Number(shotCanvas?.clientHeight);
+  const shot = center && shotMetrics?.hasHeight && Number.isFinite(shotBaseY)
+    ? {
+      center,
+      origin: appliedCamera,
+      duration: Math.min(1500, safeDuration * 0.72),
+      aspect: shotWidth > 0 && shotHeight > 0 ? shotWidth / shotHeight : 16 / 9,
+      points: [
+        { x: center.x, y: shotBaseY, z: center.z, radiusRight: shotMetrics.standeeW * 0.5 },
+        { x: center.x, y: shotBaseY + shotMetrics.standeeH, z: center.z, radiusRight: shotMetrics.standeeW * 0.5 }
+      ]
+    }
+    : null;
   const { stageEl, stopFx, removeGrade } = createUltimateStageElement(view.root, view, actorName, titleText, {
     reduced,
-    theme
+    theme,
+    onFrame: elapsed => advanceCasterShot(stage, elapsed)
   });
   const stage = {
+    shot: shot && Number.isFinite(appliedCamera.yaw) && Number.isFinite(appliedCamera.zoom) ? shot : null,
     view,
     renderer,
     root: view.root ?? null,
@@ -1014,7 +1144,6 @@ export function startUltimateStage(
   activeStage = stage;
   stage.detachListeners = attachCameraInteractionWatch(stage);
 
-  const safeDuration = clampStageGuardDurationMs(durationMs);
   stage.timerId = globalThis.setTimeout?.(() => {
     stopUltimateStage({ restoreCamera: true, stage });
   }, safeDuration) ?? 0;
@@ -1046,6 +1175,8 @@ export function focusUltimateStageOnTargets(
   { durationMs = 2000, fxSize = 2.5, fxMode = "upright" } = {}
 ) {
   if (!stage || activeStage !== stage) return false;
+  stage.shot = null;
+  if (!stage.reduced) stage.stageEl?.setAttribute?.("data-xjzl-ult-phase", "impact");
   extendUltimateStageDuration(stage, durationMs);
   const renderer = stage.renderer;
   const view = stage.view;
