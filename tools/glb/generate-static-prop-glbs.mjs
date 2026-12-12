@@ -5,6 +5,9 @@ import { encodeGlbAsset } from "./glb-asset-pipeline.mjs";
 import { buildGateAtlas, createAtlasMesh } from "./generate-chinese-gate-glbs.mjs";
 import { encodePropPng, renderPropPreview } from "./prop-asset-preview.mjs";
 import { BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
+import { bakeOcclusion } from "./prop-occlusion.mjs";
+import { townProps } from "./town-prop-meshes.mjs";
+import { sceneProps } from "./scene-prop-meshes.mjs";
 
 const TAU = 2 * Math.PI;
 const PRESETS = new URL("../../resource/presets/", import.meta.url);
@@ -350,12 +353,12 @@ function boneColor(material, u, v) {
 }
 
 /** 保持普通画布顶视图与模型一致，且材质直接嵌入 GLB。 */
-function buildAtlas(materialCount, colorAt) {
-  const width = 1024, height = 512, pixels = new Uint8Array(width * height * 4);
+function buildAtlas(materialCount, colorAt, size = 256) {
+  const width = size * 4, height = size * 2, pixels = new Uint8Array(width * height * 4);
   for (let material = 0; material < materialCount; material++) {
-    const ox = material % 4 * 256, oy = Math.floor(material / 4) * 256;
-    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
-      const u = Math.max(0, Math.min(1, (x - 2) / 252)), v = Math.max(0, Math.min(1, (y - 2) / 252));
+    const ox = material % 4 * size, oy = Math.floor(material / 4) * size;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const u = Math.max(0, Math.min(1, (x - 2) / (size - 4))), v = Math.max(0, Math.min(1, (y - 2) / (size - 4)));
       const grain = ((Math.imul(x + 17, 374761393) ^ Math.imul(y + 3, 668265263)) >>> 0) % 101 / 100 - 0.5;
       const shade = grain * 7 + Math.sin(u * 131 + Math.sin(v * 23)) * 1.7;
       const color = colorAt(material, u, v), i = ((oy + y) * width + ox + x) * 4;
@@ -366,7 +369,45 @@ function buildAtlas(materialCount, colorAt) {
   return { width, height, pixels };
 }
 
+/** 同名色块合并为一个部件和一张局部图，保证长卷等跨块纹样只占一个调色行。 */
+function splitAtlas(parts, atlas, names) {
+  const size = atlas.width / 4;
+  const materials = [], primitives = [];
+  const groups = new Map();
+  for (const part of parts) {
+    const name = names[part.material];
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(part);
+  }
+  for (const [name, group] of groups) {
+    if (!name) throw new Error("未命名的调色分区");
+    const width = size * group.length;
+    const pixels = new Uint8Array(width * size * 4);
+    const mesh = { material: materials.length, positions: [], normals: [], uvs: [], indices: [] };
+    if (group[0].colors) mesh.colors = [];
+    for (const [slot, part] of group.entries()) {
+      const x = part.material % 4, y = Math.floor(part.material / 4);
+      for (let row = 0; row < size; row++) {
+        const start = ((y * size + row) * atlas.width + x * size) * 4;
+        pixels.set(atlas.pixels.subarray(start, start + size * 4), (row * width + slot * size) * 4);
+      }
+      const offset = mesh.positions.length / 3;
+      for (const index of part.indices) mesh.indices.push(offset + index);
+      for (const key of ["positions", "normals", "colors"]) {
+        for (const value of part[key] ?? []) mesh[key].push(value);
+      }
+      for (let i = 0; i < part.uvs.length; i += 2) {
+        mesh.uvs.push((part.uvs[i] * 4 - x + slot) / group.length, part.uvs[i+1] * 2 - y);
+      }
+    }
+    materials.push({ name, imageBytes: encodePropPng(width, size, pixels) });
+    primitives.push(mesh);
+  }
+  return { materials, primitives };
+}
+
 const assets = [
+  ...sceneProps, ...townProps,
   { id: "garden-pavilion", build: pavilion, atlas: buildGateAtlas,
     names: ["朱漆梁柱", "深色木梁", "青灰筒瓦", "青石台基", "灰泥", "碧绿木栏", "铜顶饰", "金线彩绘"] },
   { id: "banquet-table", build: banquet, color: banquetColor, eyeDirection: [0.36, 0.84, -1],
@@ -383,7 +424,7 @@ async function generateStaticProps() {
     const mesh = createAtlasMesh();
     spec.build(mesh);
     const parts = mesh.parts.filter(({ indices }) => indices.length);
-    const atlas = spec.atlas?.() ?? buildAtlas(spec.names.length, spec.color);
+    const atlas = spec.atlas?.() ?? buildAtlas(spec.names.length, spec.color, spec.tileSize);
     const bounds = [width, height, depth].map((size, axis) => {
       let min = Infinity, max = -Infinity;
       for (const { positions } of parts) for (let i = axis; i < positions.length; i += 3) {
@@ -399,23 +440,10 @@ async function generateStaticProps() {
         part.normals[i + axis] = normal[axis];
       }
     }
-    const materials = parts.map(({ material }) => {
-      const pixels = new Uint8Array(256 * 256 * 4);
-      const x = material % 4 * 256, y = Math.floor(material / 4) * 256;
-      for (let row = 0; row < 256; row++) {
-        const start = ((y + row) * atlas.width + x) * 4;
-        pixels.set(atlas.pixels.subarray(start, start + 256 * 4), row * 256 * 4);
-      }
-      return { name: spec.names[material], imageBytes: encodePropPng(256, 256, pixels) };
-    });
-    const primitives = parts.map((part, material) => ({
-      ...part, material,
-      uvs: Float32Array.from(part.uvs, (value, i) => i % 2 === 0
-        ? value * 4 - part.material % 4
-        : value * 2 - Math.floor(part.material / 4))
-    }));
-    const glb = await encodeGlbAsset({ assetName: name, generator: "xjzl-diorama-props generate-static-prop-glbs.mjs", materials, primitives });
-    const pixelsPerGrid = Math.ceil(640 / Math.min(width, depth) / 100) * 100;
+    if (spec.occlusion) bakeOcclusion(parts, Math.hypot(width, height, depth));
+    const glb = await encodeGlbAsset({ assetName: name, generator: "xjzl-diorama-props generate-static-prop-glbs.mjs",
+      ...splitAtlas(parts, atlas, spec.names) });
+    const pixelsPerGrid = Math.ceil((spec.occlusion ? 512 : 640) / Math.min(width, depth) / 100) * 100;
     await writeFile(new URL(`${spec.id}.glb`, PRESETS), glb);
     await writeFile(new URL(`${spec.id}-top-view.png`, PRESETS), renderPropPreview(parts, atlas,
       { width: Math.round(width * pixelsPerGrid), height: Math.round(depth * pixelsPerGrid), top: true }));

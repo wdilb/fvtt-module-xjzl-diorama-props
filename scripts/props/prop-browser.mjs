@@ -84,7 +84,21 @@ const GATE_PRESETS = [
 const STATIC_PROP_PRESETS = [
   { id: "garden-pavilion", name: "四角小凉亭", width: 1.8, depth: 1.8, height: 1.68 },
   { id: "banquet-table", name: "锦绣宴席桌", width: 2.4, depth: 2.4, height: 0.95 },
-  { id: "seated-skeleton", name: "盘坐骷髅", width: 0.98, depth: 0.66, height: 1.12 }
+  { id: "seated-skeleton", name: "盘坐骷髅", width: 0.98, depth: 0.66, height: 1.12 },
+  { id: "riverside-inn", name: "临江酒楼", width: 5, depth: 3.6, height: 3.85 },
+  { id: "moon-bridge", name: "青石拱桥", width: 6, depth: 2, height: 1.55 },
+  { id: "landscape-screen", name: "山水折屏", width: 1.8, depth: 0.36, height: 1.15 },
+  { id: "weapon-rack", name: "朱漆武器架", width: 1.35, depth: 0.45, height: 1.25 },
+  { id: "awning-boat", name: "乌篷船", width: 4, depth: 1.4, height: 1.45 },
+  { id: "canopy-carriage", name: "锦篷马车", width: 3.3, depth: 1.12, height: 1.46 },
+  { id: "city-gate", name: "雁关城门", width: 8, depth: 3, height: 5.1 },
+  { id: "mountain-gate", name: "云阶山门", width: 5.4, depth: 2.4, height: 3.55 },
+  { id: "herb-shop", name: "百草药铺", width: 4, depth: 3, height: 2.95 },
+  { id: "smithy", name: "炉火铁匠铺", width: 4, depth: 3, height: 2.8 },
+  { id: "escort-hall", name: "长风镖局", width: 5.6, depth: 3.4, height: 3.5 },
+  { id: "timber-stairs", name: "回纹木楼梯", width: 3, depth: 1.5, height: 2.15 },
+  { id: "iron-cage", name: "包铁囚笼", width: 1.6, depth: 1.4, height: 1.7 },
+  { id: "silk-bed", name: "锦帐床榻", width: 2, depth: 1.3, height: 1.55 }
 ].map(({ id, name, width, depth, height }) => {
   const root = `modules/${MODULE_ID}/resource/presets/${id}`;
   const modelPreview = `${root}-model.png`;
@@ -363,13 +377,15 @@ export const BUILTIN_PRESETS = Object.freeze([
 
 /** 内置目录的单条预设入口与可选款式分组。 */
 export const BUILTIN_GROUPS = [
-  { id: "buildings", name: "建筑", presets: [...HOUSE_PRESETS, ...GATE_PRESETS].map(({ id }) => id).concat("garden-pavilion") },
-  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "banquet-table"] },
+  { id: "buildings", name: "建筑", presets: [...HOUSE_PRESETS, ...GATE_PRESETS].map(({ id }) => id).concat("garden-pavilion", "riverside-inn", "moon-bridge",
+    "city-gate", "mountain-gate", "herb-shop", "smithy", "escort-hall", "timber-stairs") },
+  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "banquet-table", "landscape-screen", "weapon-rack", "silk-bed"] },
+  { id: "transport", name: "舟车", presets: ["awning-boat", "canopy-carriage"] },
   { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
   { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
   { id: "rocks", name: "岩石", presets: ["mountain-boulder", "weathered-rock-cluster"] },
   { id: "decor", name: "其他摆件", presets: [
-    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton"
+    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage"
   ] }
 ];
 const DEFAULT_PRESET = BUILTIN_PRESETS.find((preset) => BUILTIN_GROUPS[0].presets.includes(preset.id))
@@ -760,13 +776,10 @@ function appClass() {
       id: "xjzl-diorama-props-browser",
       classes: ["xjzl-prop-browser"],
       window: { title: "立体道具", icon: "fa-solid fa-boxes-stacked", resizable: true },
-      position: { width: 900, height: 650 },
+      position: { width: 1080, height: 710 },
       actions: {
         chooseGroup: function (_event, target) { this.chooseGroup(target.dataset.groupId); },
         choosePreset: function (_event, target) { this.choosePreset(target.dataset.presetKey); },
-        openPresetSelector: function () { this.openPresetSelector(); },
-        confirmPresetSelection: function () { this.confirmPresetSelection(); },
-        cancelPresetSelection: function () { this.close(); },
         apply: function () { this.apply().catch((error) => notifyError("应用立体外观失败。", error)); },
         place: function () { this.place().catch((error) => notifyError("启动立体道具摆放失败。", error)); },
         savePreset: function () { this.savePreset().catch((error) => notifyError("保存世界预设失败。", error)); },
@@ -778,37 +791,25 @@ function appClass() {
       browser: {
         // 保留模板的网格根节点；root:true 会将它展开到 .window-content 并丢掉布局容器。
         template: "modules/xjzl-diorama-props/templates/prop-browser.hbs",
-        scrollable: [".xjzl-prop-cards", ".xjzl-prop-controls"]
+        scrollable: ["", ".xjzl-prop-cards", ".xjzl-prop-picker-grid", ".xjzl-prop-inspector"]
       }
     };
 
-    constructor(view, { selectorMode = false, parentBrowser = null, initialPresetKey = "" } = {}) {
-      super(selectorMode ? {
-        id: "xjzl-diorama-props-picker",
-        window: { title: "选择立体道具", icon: "fa-solid fa-cubes-stacked", resizable: true },
-        position: { width: 1040, height: 720 }
-      } : {});
-      this.selectorMode = selectorMode;
-      this.parentBrowser = parentBrowser;
+    constructor(view) {
+      super({});
       this.applying = false;
       this.groupChoices = new Map();
       this.rockSize = DEFAULT_ROCK_SIZE;
-      this.refreshTargets(view, selectorMode ? [] : currentTileDocuments());
-      if (selectorMode && initialPresetKey) {
-        const initialPreset = findPreset(initialPresetKey);
-        if (initialPreset?.isBuiltin) {
-          this.selectedPresetKey = initialPresetKey;
-          this.draft = normalizeAppearance(initialPreset.appearance);
-          const group = BUILTIN_GROUPS.find((entry) => entry.presets.includes(initialPreset.id));
-          if (group) this.groupChoices.set(group.id, initialPreset.id);
-        }
-      }
+      this.refreshTargets(view);
     }
 
     refreshTargets(view, selectedTiles = currentTileDocuments(), sceneId = canvas.scene.id) {
       this.view = view;
       this.sceneId = sceneId;
       this.selectedTiles = selectedTiles;
+      this.showAll = true;
+      this.activeGroupId = null;
+      this.search = "";
       this.selectedPresetKey = this.selectedTiles.length ? "" : `builtin:${DEFAULT_PRESET.id}`;
       this.draft = this.selectedTiles.length
         ? normalizeAppearance(readAppearance(this.selectedTiles[0]) ?? DEFAULT_APPEARANCE)
@@ -824,19 +825,21 @@ function appClass() {
       const preset = findPreset(this.selectedPresetKey, this.rockSize);
       const presetById = new Map(presets.filter((entry) => entry.isBuiltin).map((entry) => [entry.id, entry]));
       const groups = BUILTIN_GROUPS.map((group) => {
-        const selected = Boolean(preset?.isBuiltin && group.presets.includes(preset.id));
-        const entry = selected ? preset : presetById.get(this.groupChoices.get(group.id) ?? group.presets[0]);
+        const selected = this.activeGroupId === group.id;
+        const entry = preset?.isBuiltin && group.presets.includes(preset.id)
+          ? preset
+          : presetById.get(this.groupChoices.get(group.id) ?? group.presets[0]);
         const image = entry.catalogImage ?? entry.topView;
         return { ...group, selected, image };
       });
       const selectedGroup = groups.find((group) => group.selected);
-      const variants = selectedGroup?.presets.length > 1
-        ? selectedGroup.presets.map((id) => {
-          const variant = presetById.get(id);
-          return { ...variant, selected: preset?.id === id, pickerImage: variant.catalogImage ?? variant.topView };
-        })
-        : [];
-      const rockSizes = selectedGroup?.id === "rocks"
+      const showAll = this.showAll || !selectedGroup;
+      const ids = showAll ? groups.flatMap(group => group.presets) : selectedGroup.presets;
+      const variants = ids.map(id => {
+        const variant = presetById.get(id);
+        return { ...variant, selected: preset?.isBuiltin && preset.id === id, pickerImage: variant.modelPreview ?? variant.catalogImage ?? variant.topView };
+      });
+      const rockSizes = preset?.isBuiltin && ROCK_PRESET_IDS.includes(preset.id)
         ? ROCK_SIZES.map((size) => ({ ...size, selected: this.rockSize === size.id }))
         : [];
       const footprint = preset?.isBuiltin ? defaultPlacementBounds({ col: 0, row: 0 }, preset) : null;
@@ -856,13 +859,16 @@ function appClass() {
         groups,
         variants,
         rockSizes,
-        isPresetSelector: this.selectorMode,
+        showAll,
+        search: this.search,
+        catalogName: showAll ? "全部道具" : selectedGroup.name,
+        builtinCount: presetById.size,
         placementFootprint: modelSize
           ? `原生 GLB · 实体 ${modelSize.width} × ${modelSize.depth} 格`
           : footprint ? `${footprint.width} × ${footprint.height} 格` : "",
         isNativeModelPreset: Boolean(preset?.glbAsset),
         appearanceEditHint: preset?.glbAsset
-          ? "新摆放使用固定 GLB；下方外观参数只用于编辑已有程序化图块。原生模型的显示与外观在 TileConfig 和 Rutz 图块样式中编辑。"
+          ? "摆放后在「图块设置」调整模型，在「摆放方式」调色。"
           : "",
         customPresets: presets.filter((entry) => entry.kind === "custom").map((entry) => ({
           ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance)
@@ -924,12 +930,16 @@ function appClass() {
     async _onRender(context, options) {
       await super._onRender(context, options);
       this.element.classList.add("xjzl-prop-browser");
-      if (this.selectorMode) this.element.classList.add("xjzl-prop-selector");
+      this.filterCatalog(this.search);
       if (this._refreshPreview) {
         this.element.removeEventListener("input", this._refreshPreview);
         this.element.removeEventListener("change", this._refreshPreview);
       }
       this._refreshPreview = (event) => {
+        if (event.target.matches('[name="catalogSearch"]')) {
+          this.filterCatalog(event.target.value);
+          return;
+        }
         if (event.target.matches('select[name="rockSize"]')) {
           if (event.type === "change") {
             this.chooseRockSize(event.target.value);
@@ -947,23 +957,22 @@ function appClass() {
 
     async _preClose(options) {
       await super._preClose(options);
-      // 独立选择器内容简单，直接移除；主面板保留 Foundry 默认关闭动画。
-      if (this.selectorMode) options.animate = false;
-      if (this.presetSelector) await this.presetSelector.close();
       if (browserInstance === this) {
         browserInstance = null;
         cancelPropPlacement(this.view);
         setPropPanelButtonOn(false);
-      } else if (this.selectorMode && this.parentBrowser?.presetSelector === this) {
-        this.parentBrowser.presetSelector = null;
       }
     }
 
     readDraft() {
       const root = this.element;
       const read = (name) => root.querySelector(`[name="${name}"]`)?.value;
-      this.enabled = root.querySelector('[name="enabled"]')?.checked === true;
-      this.reapplyRutz = root.querySelector('[name="reapplyRutz"]')?.checked === true;
+      const shapeField = root.querySelector('[name="shape"]');
+      if (!shapeField) return this.draft;
+      const enabledField = root.querySelector('[name="enabled"]');
+      const reapplyField = root.querySelector('[name="reapplyRutz"]');
+      if (enabledField) this.enabled = enabledField.checked;
+      if (reapplyField) this.reapplyRutz = reapplyField.checked;
       this.draft = normalizeAppearance({
         enabled: true,
         shape: read("shape"),
@@ -979,6 +988,7 @@ function appClass() {
       return this.draft;
     }
 
+    /** 卡片直接切换当前预览，原生模型可保留正在编辑的程序化草稿。 */
     choosePreset(key) {
       const preset = findPreset(key, this.rockSize);
       if (!preset) return;
@@ -988,7 +998,11 @@ function appClass() {
       if (preset.isBuiltin) {
         const group = BUILTIN_GROUPS.find((entry) => entry.presets.includes(preset.id));
         this.groupChoices.set(group.id, preset.id);
+        this.activeGroupId = group.id;
+      } else {
+        this.activeGroupId = null;
       }
+      if (!preset.isBuiltin) this.showAll = true;
       this.selectedPresetKey = key;
       // 固定 GLB 不使用程序化外观；保留编辑中的草稿，避免应用/保存时写入 GLB 的贴图路径。
       this.draft = appearanceDraft;
@@ -997,38 +1011,30 @@ function appClass() {
       this.render({ force: true });
     }
 
-    /** 打开独立款式浏览器，主面板状态会等到用户确认后再改变。 */
-    openPresetSelector() {
-      if (this.presetSelector) {
-        if (this.presetSelector.state === ApplicationV2.RENDER_STATES.RENDERED) {
-          this.presetSelector.bringToFront();
-        }
-        return;
+    /** 在现有卡片上筛选，输入中文时不重绘表单或打断输入法。 */
+    filterCatalog(value) {
+      if (this.search !== value) this.element.querySelector(".xjzl-prop-picker-grid").scrollTop = 0;
+      this.search = value;
+      const query = value.trim().toLowerCase();
+      let count = 0;
+      for (const card of this.element.querySelectorAll(".xjzl-prop-picker-card")) {
+        card.hidden = !card.textContent.toLowerCase().includes(query);
+        if (!card.hidden) count++;
       }
-      const selector = new BrowserApplication(this.view, {
-        selectorMode: true,
-        parentBrowser: this,
-        initialPresetKey: this.selectedPresetKey
-      });
-      this.presetSelector = selector;
-      selector.render({ force: true }).catch((error) => {
-        if (this.presetSelector === selector) this.presetSelector = null;
-        notifyError("打开道具款式选择器失败。", error);
-      });
+      this.element.querySelector(".xjzl-prop-result-count").textContent = String(count);
+      this.element.querySelector(".xjzl-prop-no-results").hidden = count > 0;
     }
 
-    /** 将选择窗口确认的款式同步回主面板。 */
-    confirmPresetSelection() {
-      if (!this.selectedPresetKey || !this.parentBrowser) return;
-      this.parentBrowser.choosePreset(this.selectedPresetKey);
-      return this.close();
-    }
-
+    /** 只筛选目录分类；当前预览和草稿由具体款式卡片控制。 */
     chooseGroup(id) {
-      const group = BUILTIN_GROUPS.find((entry) => entry.id === id);
-      if (!group) return;
-      const key = `builtin:${this.groupChoices.get(id) ?? group.presets[0]}`;
-      if (key !== this.selectedPresetKey) this.choosePreset(key);
+      const group = BUILTIN_GROUPS.find(entry => entry.id === id);
+      if (!group && id !== "all") return;
+      this.search = "";
+      this.showAll = !group;
+      this.activeGroupId = group?.id ?? null;
+      const grid = this.element?.querySelector(".xjzl-prop-picker-grid");
+      if (grid) grid.scrollTop = 0;
+      this.render({ force: true });
     }
 
     chooseRockSize(size) {
@@ -1166,14 +1172,14 @@ function appClass() {
   return BrowserApplication;
 }
 
-/** 从 Rutz 战术视图打开外观选择器；当前选中的原生 Tile 会作为编辑目标。 */
+/** 从 Rutz 战术视图打开道具目录；当前选中的原生 Tile 会作为编辑目标。 */
 export function openPropBrowser(view) {
   if (!game.user?.isGM) {
     ui.notifications.warn("只有 GM 可以管理立体道具。");
     return false;
   }
   if (!view?.root?.isConnected || !checkRutzCompatibility().compatible) {
-    ui.notifications.warn("立体道具选择器需要已打开的兼容版 Rutz 战术视图。");
+    ui.notifications.warn("立体道具目录需要已打开的兼容版 Rutz 战术视图。");
     return false;
   }
   if (browserInstance?.rendered) {
@@ -1195,7 +1201,7 @@ export function openPropBrowser(view) {
   return true;
 }
 
-/** 由 Rutz 面板关闭工具时统一关闭选择器并取消未完成的摆放。 */
+/** 由 Rutz 面板关闭工具时关闭道具目录并取消未完成的摆放。 */
 export function closePropBrowser(view = null) {
   const app = browserInstance;
   if (app && (!view || app.view === view)) app.close();

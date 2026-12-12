@@ -77,7 +77,10 @@ export function renderPropPreview(parts, atlas, { width, height, top = false, fr
       const texel = (ty * atlas.width + tx) * 4;
       const normal = normalize([0, 1, 2].map((axis) => interpolate(part.normals, 3, axis)));
       const shade = 0.56 + 0.44 * Math.max(0, dot(normal, light));
-      for (let channel = 0; channel < 3; channel++) pixels[at * 4 + channel] = Math.min(255, atlas.pixels[texel + channel] * shade);
+      for (let channel = 0; channel < 3; channel++) {
+        const tint = part.colors ? interpolate(part.colors, 3, channel) ** (1 / 2.2) : 1;
+        pixels[at * 4 + channel] = Math.min(255, atlas.pixels[texel + channel] * shade * tint);
+      }
       pixels[at * 4 + 3] = 255;
     }
   }

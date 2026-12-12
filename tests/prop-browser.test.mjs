@@ -19,8 +19,17 @@ async function withGlobalsAsync(values, callback) {
   }
 }
 
+test("立体道具关闭和最小化时，Foundry 的行内尺寸应能覆盖窗口上限", () => {
+  const css = readFileSync(new URL("../styles/prop-browser.css", import.meta.url), "utf8");
+  const rules = Array.from(css.matchAll(/\.application\.xjzl-prop-browser\s*\{([^}]*)\}/g), match => match[1]).join("\n");
+  for (const dimension of ["max-width", "max-height"]) {
+    assert.match(rules, new RegExp(`${dimension}\\s*:[^;]+;`));
+    assert.doesNotMatch(rules, new RegExp(`${dimension}\\s*:[^;]*!\\s*important`, "i"));
+  }
+});
+
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 28);
+  assert.equal(BUILTIN_PRESETS.length, 42);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -94,9 +103,9 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
     ["../resource/materials/old-well-stone-side.png", false],
     ["../resource/materials/training-wood-top.png", false],
     ["../resource/materials/training-wood-side.png", false],
-    ...BUILTIN_PRESETS.slice(8).filter(({ appearance }) => !isHouseShape(appearance.shape)).flatMap(({ id, topView, appearance }) => {
+    ...BUILTIN_PRESETS.slice(8).filter(({ appearance }) => !isHouseShape(appearance.shape)).flatMap(({ topView, appearance }) => {
       const paths = [[topView, true]];
-      if (!["garden-pavilion", "banquet-table", "seated-skeleton"].includes(id)) {
+      if (appearance !== DEFAULT_APPEARANCE) {
         paths.push([appearance.topTexture, false], [appearance.sideTexture, false]);
       }
       return paths.map(([path, alpha]) => [path.replace(`modules/${MODULE_ID}/`, "../"), alpha]);
@@ -119,9 +128,9 @@ test("单体道具归入其他摆件，目录缩略图选择覆盖全部摆件",
     assert.ok(preset.topView, `${preset.name} 应提供款式缩略图`);
   }
   assert.deepEqual(BUILTIN_GROUPS.find((group) => group.id === "decor").presets, [
-    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton"
+    "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage"
   ]);
-  assert.equal(BUILTIN_GROUPS.length, 6);
+  assert.equal(BUILTIN_GROUPS.length, 7);
 });
 
 test("通过 GLB 预设摆放原生模型 Tile，程序化预设仍写入原有外观 flags", () => {
@@ -517,6 +526,9 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
   const controls = {
     enabled: { checked: true },
     reapplyRutz: { checked: false },
+    shape: { value: "stone-well" },
+    modelAspectRatio: { value: "1" },
+    footprintScale: { value: "1" },
     height: { value: "0.9" },
     bevel: { value: "0.08" },
     topColor: { value: "#b7834d" },
@@ -542,21 +554,9 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
   };
   class ApplicationV2 {
     static RENDER_STATES = { NONE: 0, RENDERING: 1, RENDERED: 2, CLOSING: -2, CLOSED: -1 };
-    static deferNextPickerRender = false;
     constructor() { app = this; this.element = element; this.rendered = false; this.state = ApplicationV2.RENDER_STATES.NONE; }
     render() {
       this.state = ApplicationV2.RENDER_STATES.RENDERING;
-      if (this.selectorMode && ApplicationV2.deferNextPickerRender) {
-        ApplicationV2.deferNextPickerRender = false;
-        this.renderPromise = new Promise((resolve) => {
-          this.finishRender = () => {
-            this.rendered = true;
-            this.state = ApplicationV2.RENDER_STATES.RENDERED;
-            resolve(this);
-          };
-        });
-        return this.renderPromise;
-      }
       this.rendered = true;
       this.state = ApplicationV2.RENDER_STATES.RENDERED;
       this.renderPromise = Promise.resolve(this);
@@ -641,10 +641,20 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
 
   await withGlobalsAsync({ canvas, document, foundry, game, ui, window }, async () => {
     assert.equal(openPropBrowser(view), true);
+    assert.ok(app.constructor.PARTS.browser.scrollable.includes(""), "窄窗口布局根节点应参与滚动位置恢复");
     assert.equal(openPropBrowser(view), true);
     assert.equal(frontCalls, 1);
     assert.equal((await app._prepareContext({})).previewName, "青石井口");
     assert.equal(tileA.name, "青石井口（第二批）");
+    const originalDraft = app.draft;
+    const shapeControl = controls.shape;
+    const enabledControl = controls.enabled;
+    delete controls.shape;
+    delete controls.enabled;
+    assert.equal(app.readDraft(), originalDraft, "表单缺失时沿用内存中的程序化外观草稿");
+    assert.equal(app.enabled, true, "表单缺失不能把已有启用状态重置为关闭");
+    controls.shape = shapeControl;
+    controls.enabled = enabledControl;
     const firstApply = app.apply();
     await firstEntered;
     assert.equal(applyingButtonDisabled(applyButton), true);
@@ -766,12 +776,20 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
 
     assert.equal(openPropBrowser(view), true);
     const browserContext = await app._prepareContext({});
-    assert.equal(browserContext.groups.length, 6, "单体道具合并进其他摆件后不再占用独立分类");
-    assert.deepEqual(browserContext.variants.map(({ id }) => id), [
-      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang", "garden-pavilion"
+    assert.equal(browserContext.groups.length, 7);
+    assert.equal(browserContext.showAll, true);
+    assert.deepEqual(browserContext.variants.map(({ id }) => id), BUILTIN_GROUPS.flatMap(group => group.presets));
+    app.chooseGroup("buildings");
+    assert.deepEqual((await app._prepareContext({})).variants.map(({ id }) => id), [
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang", "garden-pavilion", "riverside-inn", "moon-bridge",
+      "city-gate", "mountain-gate", "herb-shop", "smithy", "escort-hall", "timber-stairs"
     ]);
+    const selectedBeforeGroup = app.selectedPresetKey;
+    const draftShapeBeforeGroup = app.draft.shape;
     app.chooseGroup("furniture");
     assert.ok((await app._prepareContext({})).variants.some(({ id }) => id === "banquet-table"));
+    assert.equal(app.selectedPresetKey, selectedBeforeGroup, "分类筛选不应选中具体预设或替换当前图块草稿");
+    assert.equal(app.draft.shape, draftShapeBeforeGroup);
     app.choosePreset("builtin:wooden-long-table");
     const table = await app._prepareContext({});
     assert.equal(table.placementFootprint, "3 × 2 格");
@@ -790,10 +808,21 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.match(lantern.appearance.topTexture, /stone-lantern-top\.png$/);
     assert.ok(lantern.isStoneLantern, "青石灯笼应切换到自己的程序化示意");
     assert.deepEqual(lantern.variants.map(({ id }) => id), [
-      "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton"
+      "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage"
     ]);
     assert.ok(lantern.variants.every(({ topView }) => topView), "摆件款式选择应展示缩略图");
 
+    const lanternKey = app.selectedPresetKey;
+    app.chooseGroup("rocks");
+    assert.equal(app.selectedPresetKey, lanternKey, "切换分类只筛选卡片，不应改变预览款式");
+    const lanternInRocks = await app._prepareContext({});
+    assert.equal(lanternInRocks.previewName, "青石灯笼");
+    assert.deepEqual(lanternInRocks.rockSizes, [], "尺寸菜单应跟随右侧当前预设，不跟随目录分类");
+    app.choosePreset("builtin:mountain-boulder");
+    const boulder = await app._prepareContext({});
+    assert.equal(boulder.rockSizes.length, 3, "选中岩石预设时显示尺寸菜单");
+    app.chooseGroup("all");
+    assert.equal((await app._prepareContext({})).rockSizes.length, 3, "全部分类中仍保留当前岩石的尺寸菜单");
     app.chooseGroup("rocks");
     controls.height.value = "0.8";
     controls.topColor.value = "#867865";
@@ -806,14 +835,16 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     const cluster = await app._prepareContext({});
     assert.equal(cluster.placementFootprint, "1 × 1 格");
     assert.equal(cluster.appearance.height, 0.44);
+    app.choosePreset("builtin:mountain-boulder");
+    controls.shape = { value: "mountain-boulder" };
     app.chooseRockSize("large");
     app.chooseGroup("furniture");
-    assert.equal((await app._prepareContext({})).previewName, "木长桌");
+    assert.equal((await app._prepareContext({})).previewName, "山道巨石", "分类切换保留正在查看的预设");
     app.chooseGroup("rocks");
     const large = await app._prepareContext({});
     assert.equal(large.placementFootprint, "3 × 2 格");
-    assert.equal(large.previewName, "风化岩簇");
-    assert.equal(large.appearance.height, 1.31);
+    assert.equal(large.previewName, "山道巨石");
+    assert.equal(large.appearance.height, 1.35);
     controls.shape = { value: large.appearance.shape };
     controls.modelAspectRatio = { value: large.appearance.modelAspectRatio };
     controls.footprintScale = { value: large.appearance.footprintScale };
@@ -822,15 +853,16 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
     await windowListeners.get("pointerup")(pointerEvent("pointerup", 40, 60));
     assert.deepEqual([previewData.width, previewData.height], [300, 200]);
-    assert.equal(previewData.flags[MODULE_ID].shape, "weathered-rock-cluster");
-    assert.equal(previewData.flags[MODULE_ID].height, 1.31);
+    assert.equal(previewData.flags[MODULE_ID].shape, "mountain-boulder");
+    assert.equal(previewData.flags[MODULE_ID].height, 1.35);
 
     app.chooseGroup("buildings");
     const buildings = await app._prepareContext({});
-    assert.equal(buildings.previewName, "白墙瓦房");
+    assert.equal(buildings.previewName, "山道巨石", "选择分类不会替换右侧预览");
     assert.equal(buildings.placementFootprint, "3 × 2 格");
     assert.deepEqual(buildings.variants.map(({ id }) => id), [
-      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang", "garden-pavilion"
+      "plaster-house", "timber-house", "thatched-house", "vermillion-manor", "jade-pavilion", "courtyard-gate", "memorial-paifang", "garden-pavilion", "riverside-inn", "moon-bridge",
+      "city-gate", "mountain-gate", "herb-shop", "smithy", "escort-hall", "timber-stairs"
     ]);
     assert.match(buildings.groups.find(({ selected }) => selected).image, /plaster-house-facade\.png$/);
     for (const [id, size] of [["timber-house", [300, 200]], ["vermillion-manor", [300, 200]], ["jade-pavilion", [200, 200]]]) {
@@ -859,7 +891,21 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     for (const [id, size] of [
       ["sealed-wine-jar", [72, 72]], ["stone-lantern", [74, 74]],
       ["courtyard-gate", [680, 220]], ["memorial-paifang", [630, 160]],
-      ["garden-pavilion", [180, 180]], ["banquet-table", [240, 240]], ["seated-skeleton", [98, 66]]
+      ["garden-pavilion", [180, 180]], ["banquet-table", [240, 240]], ["seated-skeleton", [98, 66]],
+      ["riverside-inn", [500, 360]],
+      ["moon-bridge", [600, 200]],
+      ["landscape-screen", [180, 36]],
+      ["weapon-rack", [135, 45]],
+      ["awning-boat", [400, 140]],
+      ["canopy-carriage", [330, 112]],
+      ["city-gate", [800, 300]],
+      ["mountain-gate", [540, 240]],
+      ["herb-shop", [400, 300]],
+      ["smithy", [400, 300]],
+      ["escort-hall", [560, 340]],
+      ["timber-stairs", [300, 150]],
+      ["iron-cage", [160, 140]],
+      ["silk-bed", [200, 130]]
     ]) {
       controls.enabled.checked = false;
       app.enabled = false;
@@ -897,32 +943,41 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     cancelPropPlacement(view);
 
     const mainBrowser = app;
-    mainBrowser.openPresetSelector();
-    const picker = app;
-    assert.equal(picker.selectorMode, true);
-    assert.equal((await picker._prepareContext({})).isPresetSelector, true);
-    picker.chooseGroup("decor");
-    picker.choosePreset("builtin:stone-lantern");
-    await picker.confirmPresetSelection();
-    assert.equal(mainBrowser.selectedPresetKey, "builtin:stone-lantern");
-    assert.equal(picker.rendered, false, "确认后关闭独立选择窗口");
-    assert.equal(picker.lastCloseOptions.animate, false, "独立选择窗口关闭时跳过收缩动画");
-
-    ApplicationV2.deferNextPickerRender = true;
-    mainBrowser.openPresetSelector();
-    const pendingPickerClose = app;
-    assert.equal(pendingPickerClose.state, ApplicationV2.RENDER_STATES.RENDERING);
-    mainBrowser.openPresetSelector();
-    assert.equal(app, pendingPickerClose, "选择器渲染中再次点击时复用原窗口");
-    const parentCloseOptions = {};
-    let parentClosed = false;
-    const parentClose = mainBrowser._preClose(parentCloseOptions).then(() => { parentClosed = true; });
-    await Promise.resolve();
-    assert.equal(parentClosed, false, "父窗口应等待选择器完成关闭");
-    pendingPickerClose.finishRender();
-    await parentClose;
-    assert.equal(pendingPickerClose.state, ApplicationV2.RENDER_STATES.CLOSED);
-    assert.equal(parentCloseOptions.animate, undefined, "父窗口应保留 Foundry 默认关闭动画");
+    app.chooseGroup("all");
+    app.choosePreset("builtin:stone-lantern");
+    assert.equal(app, mainBrowser, "直接在同一个窗口切换款式");
+    const all = await app._prepareContext({});
+    assert.equal(all.variants.length, BUILTIN_PRESETS.length);
+    assert.equal(all.variants.filter(item => item.selected).length, 1);
+    assert.equal(all.previewName, "青石灯笼");
+    assert.equal(all.canPlace, true);
+    const cards = all.variants.map(({ name }) => ({ textContent: name }));
+    const grid = { scrollTop: 160 }, count = {}, empty = {};
+    const originalRoot = app.element;
+    app.element = {
+      querySelectorAll: () => cards,
+      querySelector: selector => ({
+        ".xjzl-prop-picker-grid": grid,
+        ".xjzl-prop-result-count": count,
+        ".xjzl-prop-no-results": empty
+      })[selector]
+    };
+    app.filterCatalog("  城门  ");
+    assert.equal(grid.scrollTop, 0);
+    assert.deepEqual(cards.filter(card => !card.hidden).map(card => card.textContent), ["雁关城门"]);
+    assert.equal(count.textContent, "1");
+    app.filterCatalog("不存在的模型");
+    assert.equal(empty.hidden, false);
+    app.filterCatalog("");
+    assert.equal(empty.hidden, true);
+    assert.equal(count.textContent, String(BUILTIN_PRESETS.length));
+    assert.equal(app.selectedPresetKey, "builtin:stone-lantern", "搜索不覆盖当前草稿");
+    app.element = originalRoot;
+    app.chooseGroup("decor");
+    assert.equal((await app._prepareContext({})).previewName, "青石灯笼");
+    await app.close();
+    assert.equal(app.state, ApplicationV2.RENDER_STATES.CLOSED);
+    assert.equal(app.lastCloseOptions.animate, undefined, "目录主窗口应保留默认关闭动画");
   });
 
   assert.deepEqual(updates.map(({ id }) => id), ["tile-a", "tile-b"]);
