@@ -310,7 +310,23 @@ const BASE_PRESETS = Object.freeze([
       sideTexture: MOUNTAIN_BOULDER_SIDE_TEXTURE
     })
   }),
-  STATIC_PROP_PRESETS.find(p => p.id === "sakura"),
+  Object.freeze({
+    id: "cherry-blossom-tree",
+    name: "樱花树2",
+    topView: "modules/xjzl-diorama-props/resource/presets/cherry-blossom-tree-top-view.png",
+    topViewScale: 1.20,
+    footprint: Object.freeze({ width: 2, depth: 2 }),
+    appearance: Object.freeze({
+      ...DEFAULT_APPEARANCE,
+      shape: "cherry-blossom-tree",
+      footprintScale: 1.02,
+      height: 2.30,
+      topColor: "#be8d91",
+      sideColor: "#665046",
+      topTexture: "modules/xjzl-diorama-props/resource/materials/cherry-blossom-tree-top.png",
+      sideTexture: "modules/xjzl-diorama-props/resource/materials/cherry-blossom-tree-side.png"
+    })
+  }),
   Object.freeze({
     id: "weeping-willow",
     name: "垂柳",
@@ -375,7 +391,7 @@ export const BUILTIN_PRESETS = Object.freeze([
   })),
   ...HOUSE_PRESETS,
   ...GATE_PRESETS,
-  ...STATIC_PROP_PRESETS.filter(p => p.id !== "sakura"),
+  ...STATIC_PROP_PRESETS,
   ...Object.entries(EFFECTS).map(([kind,{name}])=>({
     id:"fx-"+kind, effect:kind, name, preserveProgrammaticDraft:true,
     appearance:DEFAULT_APPEARANCE, footprint:{width:2, depth:2},
@@ -391,7 +407,7 @@ export const BUILTIN_GROUPS = [
     "tavern-table", "tea-court", "drum-stool", "shop-counter", "scroll-shelf"] },
   { id: "transport", name: "舟车", presets: ["awning-boat", "canopy-carriage", "waterwheel"] },
   { id: "planters", name: "花草盆栽", presets: ["meadow-grass", "foxtail", "fern", "poppies", "lavender", "daisies", "bamboo-planter", "grass-planter", "flower-planter"] },
-  { id: "trees", name: "树木", presets: ["mountain-pine", "sakura", "weeping-willow", "camphor"] },
+  { id: "trees", name: "树木", presets: ["mountain-pine", "sakura", "cherry-blossom-tree", "weeping-willow", "camphor"] },
   { id: "rocks", name: "岩石", presets: ["mountain-boulder", "weathered-rock-cluster"] },
   { id: "decor", name: "其他摆件", presets: [
     "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage", "lacquer-chest", "treasure-hoard"
@@ -971,7 +987,7 @@ function appClass() {
           "wooden-training-dummy": "木人桩三维形状示意",
           "mountain-pine": "山松三维形状示意",
           "mountain-boulder": "山道巨石三维形状示意",
-          "cherry-blossom-tree": "樱花树三维形状示意",
+          "cherry-blossom-tree": "樱花树2三维形状示意",
           "weeping-willow": "垂柳三维形状示意",
           "weathered-rock-cluster": "风化岩簇三维形状示意"
         })[appearance.shape] ?? "箱体三维形状示意",

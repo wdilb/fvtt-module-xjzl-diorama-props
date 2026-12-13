@@ -44,7 +44,7 @@ test("立体道具关闭和最小化时，Foundry 的行内尺寸应能覆盖窗
 });
 
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 64);
+  assert.equal(BUILTIN_PRESETS.length, 65);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -91,10 +91,12 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
   assert.equal(BUILTIN_PRESETS[9].appearance.shape, "mountain-boulder");
   assert.deepEqual(BUILTIN_PRESETS[9].footprint, { width: 2, depth: 1 });
   assert.deepEqual(BUILTIN_PRESETS.slice(10, 13).map(({ id }) => id),
-    ["sakura", "weeping-willow", "weathered-rock-cluster"]);
+    ["cherry-blossom-tree", "weeping-willow", "weathered-rock-cluster"]);
 
-  assert.equal(BUILTIN_PRESETS.filter(p => p.name.includes("樱")).filter(p => !p.effect).length, 1);
-  assert.match(BUILTIN_PRESETS[10].glbAsset.src, /sakura\.glb$/);
+  assert.equal(BUILTIN_PRESETS[10].name, "樱花树2");
+  assert.equal(BUILTIN_PRESETS[10].appearance.shape, "cherry-blossom-tree");
+  assert.equal(BUILTIN_PRESETS.filter(p => p.name.includes("樱")).filter(p => !p.effect).length, 2);
+  assert.match(BUILTIN_PRESETS.find(p => p.id === "sakura").glbAsset.src, /sakura\.glb$/);
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   for (const [path, requiresAlpha] of [
     ["../resource/presets/ironbound-crate-top-view.png", true],
