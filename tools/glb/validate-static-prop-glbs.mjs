@@ -8,6 +8,15 @@ const assetUrl = (path) => new URL(path.replace(`modules/${MODULE_ID}/`, "../../
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 // 材质名是 Rutz 保存调色的键，独立锁定名称和面板顺序，避免重建后丢失已保存的配色。
 const scenery = [
+  ["waterwheel", "transport", "木架 轮辐 水斗 轮轴 石座", 2000],
+  ["camphor", "trees", "古木 青叶", 3800],
+  ["meadow-grass", "planters", "草叶", 1300],
+  ["foxtail", "planters", "草叶 花穗", 1900],
+  ["fern", "planters", "草叶", 2200],
+  ["poppies", "planters", "草叶 花瓣 花蕊", 2100],
+  ["lavender", "planters", "草叶 花穗", 2300],
+  ["daisies", "planters", "草叶 花瓣 花蕊", 2000],
+  ["sakura", "trees", "古木 樱花", 5000],
   ["tavern-table", "furniture", "木架 封布 铜饰 青瓷 白瓷 陶坛 榆木 桌旗", 8500],
   ["tea-court", "furniture", "紫檀 铜饰 青瓷 玉石 乌木 茶盘 锦面", 14000],
   ["drum-stool", "furniture", "紫檀 铜饰 锦面", 2400],

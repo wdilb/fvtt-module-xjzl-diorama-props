@@ -69,12 +69,13 @@ export function renderPropPreview(parts, atlas, { width, height, top = false, fr
       const weights = [w0, w1, w2], at = y * width + x;
       const z = dot(weights, points.map((p) => p[2]));
       if (z <= depth[at]) continue;
-      depth[at] = z;
       const interpolate = (array, stride, axis) => ids.reduce((sum, id, k) => sum + array[id * stride + axis] * weights[k], 0);
       const u = interpolate(part.uvs, 2, 0), v = interpolate(part.uvs, 2, 1);
       const tx = Math.min(atlas.width - 1, Math.max(0, Math.floor(u * atlas.width)));
       const ty = Math.min(atlas.height - 1, Math.max(0, Math.floor(v * atlas.height)));
       const texel = (ty * atlas.width + tx) * 4;
+      if (atlas.pixels[texel + 3] < 128) continue;
+      depth[at] = z;
       const normal = normalize([0, 1, 2].map((axis) => interpolate(part.normals, 3, axis)));
       const shade = 0.56 + 0.44 * Math.max(0, dot(normal, light));
       for (let channel = 0; channel < 3; channel++) {

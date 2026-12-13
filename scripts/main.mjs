@@ -1,14 +1,25 @@
+import { setPropState } from "./props/prop-motion.mjs";
 import { checkRutzCompatibility, disableTile, enableTile, MODULE_ID, RUTZ_MODULE_ID } from "./props/props-data.mjs";
-import { installDioramaAdapter, requestDioramaFrame, restoreTileApiPicker } from "./props/diorama-adapter.mjs";
+import { installDioramaAdapter, pickPlacementHit, pickPropSurface, requestDioramaFrame, restoreTileApiPicker } from "./props/diorama-adapter.mjs";
 import { initDioramaCompat } from "./diorama/diorama-compat.mjs";
 import { installActionSpriteConfigTab } from "./diorama/diorama-sprite-config.mjs";
 import { isRutz3Compatible, syncDioramaVisionGuard } from "./diorama/diorama-view-state.mjs";
 import { cancelPropPlacement, closePropBrowser, installPropBrowser, openPropBrowser } from "./props/prop-browser.mjs";
 import { initDioramaIdolShow } from "./shows/idol/show.mjs";
 
+Hooks.once("init", () => game.settings.register(MODULE_ID, "propAudio", {
+  name:"宝箱与朱门开合音效", scope:"client", config:true, type:Boolean, default:true
+}));
+
+Hooks.once("init", () => game.settings.register(MODULE_ID, "particleQuality", {
+  name:"局部环境粒子", scope:"client", config:true, type:Number, default:1,
+  choices:{ 0:"关闭", 0.5:"减半", 1:"标准" },
+  onChange:()=>requestDioramaFrame(canvas?.scene?.id)
+}));
+
 initDioramaCompat();
 installActionSpriteConfigTab();
-installPropBrowser();
+installPropBrowser(pickPropSurface, pickPlacementHit);
 initDioramaIdolShow();
 
 function currentView() {
@@ -52,6 +63,7 @@ Hooks.once("ready", () => {
     module.api = {
       ...(module.api ?? {}),
       enableTile,
+      setPropState,
       disableTile,
       openPropBrowser,
       refresh: () => requestDioramaFrame(canvas?.scene?.id)

@@ -78,6 +78,7 @@ export async function encodeGlbAsset({ assetName, generator, materials, primitiv
       metallicFactor: 0,
       roughnessFactor: 1
     },
+    ...(material.alphaMode ? { alphaMode: material.alphaMode } : {}),
     doubleSided: material.doubleSided ?? false
   }));
 

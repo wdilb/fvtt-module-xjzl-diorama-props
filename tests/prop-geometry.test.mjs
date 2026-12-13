@@ -213,7 +213,7 @@ test("巨石底缘延伸到低侧地形，主岩脊不随单点高差变形", ()
   assert.ok(meshBounds(slope).height > meshBounds(flat).height + 0.3);
 });
 
-test("樱花用独立的花瓣顶点，垂柳的摆幅从枝梢挂点向末梢增加", () => {
+test("樱花树网格不再内嵌落瓣，垂柳的摆幅从枝梢挂点向末梢增加", () => {
   for (const shape of ["cherry-blossom-tree", "weeping-willow"]) {
     const tree = makePlacement(shape, { width: 2, depth: 2, height: 2.4 });
     const mesh = buildPropGeometry(tree);
@@ -222,8 +222,8 @@ test("樱花用独立的花瓣顶点，垂柳的摆幅从枝梢挂点向末梢�
     assert.ok(surface.includes(1));
     if (shape === "cherry-blossom-tree") {
       assert.ok(surface.includes(6));
-      assert.ok(mesh.length / 33 < 2000, "含花瓣的单树应保持在三角面预算内");
-      assert.equal(new Set(mesh.filter((_, i) => i % 11 === 10 && mesh[i - 1] > 8.5)).size, 7);
+      assert.ok(mesh.length / 33 < 2000, "单树应保持在三角面预算内");
+      assert.ok(surface.every(value => value <= 8.5), "环境发射器负责落瓣，树体不重复绘制");
     } else {
       assert.ok(surface.includes(7));
       assert.ok(surface.includes(8));

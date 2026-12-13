@@ -254,7 +254,7 @@ function gateSideWall(b, side) {
 }
 
 /** 构建较宽的朱门主体、台阶及左右对称的短白墙，不附加院落或房体。 */
-function courtyardGate(b) {
+function courtyardGate(b, record = null) {
   // 台阶集中在门洞前后，两侧短墙另设低矮石基。
   b.box(STONE, 0, 0.055, 0, 3.55, 0.11, 2.20);
   b.box(STONE, 0, 0.16, 0.04, 3.34, 0.10, 1.74);
@@ -266,6 +266,7 @@ function courtyardGate(b) {
     b.box(STONE, x, 2.39, 0.04, 0.47, 0.10, 0.60);
     b.box(WOOD, side * 1.105, 1.31, 0, 0.12, 1.94, 0.35);
     for (const face of [-1, 1]) {
+      const starts = record && b.parts.map(p => p.positions.length / 3);
       b.box(RED, side * 0.53, 1.29, face * 0.09, 1.035, 1.86, 0.08);
       for (let k = 1; k < 5; k++) b.box(WOOD, side * 0.53 - 0.52 + k * 0.207, 1.29, face * 0.134, 0.008, 1.77, 0.008);
       for (const offset of [-0.465, 0.465]) b.box(WOOD, side * 0.53 + offset, 1.29, face * 0.145, 0.065, 1.86, 0.055);
@@ -277,6 +278,7 @@ function courtyardGate(b) {
       const hx = side * 0.19;
       b.tube(GOLD, [[hx, 1.40, face * 0.17], [hx, 1.40, face * 0.225]], 0.067, 12);
       ring(b, hx, 1.31, face * 0.245, 0.078);
+      if (record) b.parts.forEach((p,i) => record(side, NAMES[i], starts[i], p.positions.length / 3));
       b.box(STONE, side * 1.05, 0.43, face * 0.40, 0.22, 0.24, 0.29);
       b.tube(STONE, [[side * 1.05, 0.60, face * 0.29], [side * 1.05, 0.60, face * 0.51]], 0.13, 16);
     }

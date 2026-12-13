@@ -1,6 +1,7 @@
+import { interactionAt } from "../scripts/props/prop-interaction.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectPlacements, filterManagedPropStandees, installDioramaAdapter, installNativeTileConfigRoute, intersectPlacementRay, placementContainsPoint, requestCurrentDioramaFrame, requestDioramaFrame, restoreTileApiPicker } from "../scripts/props/diorama-adapter.mjs";
+import { pickPlacementHit, pickPropSurface, collectPlacements, filterManagedPropStandees, installDioramaAdapter, installNativeTileConfigRoute, intersectPlacementRay, placementContainsPoint, requestCurrentDioramaFrame, requestDioramaFrame, restoreTileApiPicker } from "../scripts/props/diorama-adapter.mjs";
 import {
   checkRutzCompatibility,
   disableTile,
@@ -242,7 +243,7 @@ test("旧房屋图块保留旋转并拾取实体墙面和屋顶，镜头变化�
   });
 });
 
-test("Rutz _tileAt 按酒坛实体范围过滤地面格子回退", () => {
+test("Rutz _tileAt 跳过酒坛空角及发射器透明区域，保留星标入口", () => {
   const { globals, renderer, tile, view } = makePlacementContext();
   tile.x = 250;
   tile.y = 250;
@@ -302,10 +303,14 @@ test("Rutz _tileAt 按酒坛实体范围过滤地面格子回退", () => {
   globals.canvas.scene.flags[RUTZ_MODULE_ID].viewTiles = "set";
   globals.canvas.scene.tiles.push(carpet, currentFloorModel, upperFloorModel);
   let cellHit = { col: 2, row: 2, fx: 0.98, fz: 0.98 };
+  globals.document = { createElement:()=>({style:{}, remove(){}}) };
+  view.root = {append(){}};
+  renderer.project = ()=>({x:250,y:250});
+  const groundTiles = [tile, carpet];
   const tileApi = {
     at(x, z) {
       const px = x * 100, py = z * 100;
-      return [tile, carpet]
+      return groundTiles
         .filter((entry) => Math.abs(px - entry.x) <= entry.width / 2 && Math.abs(py - entry.y) <= entry.height / 2)
         .sort((left, right) => (right.elevation - left.elevation) || (right.sort - left.sort))[0]?.id ?? null;
     },
@@ -375,13 +380,23 @@ test("Rutz _tileAt 按酒坛实体范围过滤地面格子回退", () => {
     propPanelButton.onClose();
     assert.deepEqual(panelStates.at(-1), ["xjzl-diorama-props", false]);
     assert.equal(view._tileAt(298, 298), carpet.id, "隐藏 GLB 不能盖过当前楼层地毯");
+    const emitter = { ...carpet, id:"mist", elevation:20,
+      texture:{src:"modules/"+MODULE_ID+"/resource/presets/fx-mist.png"} };
+    globals.canvas.scene.tiles.push(emitter);
+    groundTiles.push(emitter);
+    renderer._drawAreas([],{},false,{});
+    assert.equal(view._tileAt(250,250),emitter.id,"星标中心能选取发射器");
+    assert.equal(view._tileAt(298,298),carpet.id,"星标外的发射器占地不挡地毯");
+    carpet.alpha = 0;
+    assert.equal(view._tileAt(298,298),null,"跳过发射器和未命中的酒坛后没有可选图块");
+    carpet.alpha = 1;
     currentFloorModel.alpha = 1;
     assert.equal(view._tileAt(298, 298), currentFloorModel.id,
       "viewTiles=set 下未显式设置 show 的有效模型仍是 Rutz 可见候选");
     currentFloorModel.alpha = 0;
     cellHit = { col: 2, row: 2, fx: 0.5, fz: 0.5 };
     rayOrigin = [2.5, 3, 2.5];
-    assert.equal(view._tileAt(250, 250), tile.id);
+    assert.equal(view._tileAt(262, 250), tile.id, "星标外保留酒坛选择");
     cellHit = { col: 4, row: 4, fx: 0.5, fz: 0.5 };
     rayOrigin = [4.5, 3, 4.5];
     assert.equal(view._tileAt(450, 450), null);
@@ -611,6 +626,21 @@ test("移动或隐藏道具会刷新原生投影，适配器销毁时恢复原�
     framebuffer = shadowFbo;
     renderer._drawStandees([], {}, light, true);
     assert.equal(drawCalls.length, 3);
+    // 只保留粒子，主画面下层不写颜色，立牌后仅绘制一遍。
+    tile.hidden = false;
+    const flags = tile.flags[MODULE_ID];
+    tile.flags[MODULE_ID] = {fx:{kind:"butterflies"}};
+    renderer._light();
+    framebuffer = mainFbo;
+    const cam = {vp:light.vp, right:[1,0,0], up:[0,1,0]};
+    renderer._drawAreas([],cam,false,{});
+    assert.equal(drawCalls.length,3);
+    renderer._drawStandees([],cam,light,false);
+    renderer._drawAreas([],cam,true,{});
+    assert.deepEqual(drawCalls.slice(3),[mainFbo]);
+    tile.flags[MODULE_ID] = flags;
+    tile.hidden = true;
+    renderer._light();
     assert.equal(failFramebufferLookup, false);
     failFramebufferLookup = true;
     const originalWarn = console.warn;
@@ -635,5 +665,153 @@ test("移动或隐藏道具会刷新原生投影，适配器销毁时恢复原�
     assert.equal(renderer._light, lightSource);
     assert.equal(renderer._drawStandees, standees);
     assert.equal(renderer._standeeLayout, standeeLayout);
+  });
+});
+
+test("叠放选择最近的真实桌面或 GLB 表面，侧壁与地形遮挡时拒绝穿透", () => {
+  const { globals, tile, renderer, view } = makePlacementContext();
+  tile.flags[MODULE_ID].shape = "wooden-square-table";
+  Object.assign(view, { renderer, _xy: () => [10,20] });
+  const preset = { glbAsset:{ dimensions:{width:1.5,depth:1.2} } };
+  withGlobals(globals, () => {
+    const [table] = collectPlacements(renderer,view);
+    const { x,z } = table;
+    renderer._ray = () => ({o:[x,6,z],d:[0,-1,0]});
+    renderer.groundAt = (cx,cz,r) => {
+      assert.deepEqual([cx,cz,r],[x,z,1.2]);
+      return .25;
+    };
+    renderer.pickModel = () => ({ x,y:.5,z,up:1 });
+    const pick = (item={}) => pickPropSurface(view,{},item);
+    assert.deepEqual(pick(), {x:x*100,y:z*100,liftFt:20});
+    assert.equal(pick(preset).liftFt,17.5);
+    renderer.pickModel = () => ({ x,y:3,z,up:1 });
+    assert.equal(pick().liftFt,30);
+    renderer.pickModel = () => ({ x,y:3,z,up:.2 });
+    assert.equal(pick(),null);
+    renderer._pickCell = () => ({t:1});
+    assert.equal(pick(),null);
+  });
+});
+
+test("程序化酒坛叠放命中盖顶，普通选择仍用圆柱近似",()=>{
+  const {globals,view,renderer,tile}=makePlacementContext();
+  tile.flags[MODULE_ID].shape="sealed-jar";
+  Object.assign(view,{renderer,_xy:()=>[0,0]});
+  withGlobals(globals,()=>{
+    const [jar]=collectPlacements(renderer,view);
+    const o=[jar.x,6,jar.z], d=[0,-1,0];
+    renderer._ray=()=>({o,d});
+    assert.equal(intersectPlacementRay(o,d,jar,()=>assert.fail("普通选择不应生成网格")),4);
+    assert.deepEqual(pickPropSurface(view,{},{}),{x:200,y:200,liftFt:20});
+  });
+});
+
+test("烟囱快捷附着可命中建筑侧面，地形在前时不选中铁匠铺",()=>{
+  const {globals,renderer,view,scene}=makePlacementContext();
+  scene.tiles.length=0;
+  Object.assign(view,{renderer,_xy:()=>[0,0]});
+  renderer._ray=()=>({o:[2,8,2],d:[0,-2,0]});
+  renderer.pickModel=()=>({id:"smithy",x:2,y:2,z:2,up:0});
+  withGlobals(globals,()=>{
+    renderer._pickCell=()=>({t:4});
+    assert.equal(pickPlacementHit(view,{}).id,"smithy");
+    assert.equal(pickPropSurface(view,{},{}),null);
+    renderer._pickCell=()=>({t:2});
+    assert.equal(pickPlacementHit(view,{}),null);
+  });
+});
+
+test("原生墙只遮挡后方模型，转向与降墙后按实际交点判断",()=>{
+  const {globals,renderer,view,tile}=makePlacementContext();
+  Object.assign(view,{renderer,_xy:()=>[0,0]});
+  const wall={id:"wall",ax:1,az:4,ux:0,uz:-1,len:4,y1:5};
+  renderer._wallBoxes=[wall];
+  renderer._cut={y:.3};
+  renderer._cutBox=()=>0;
+  renderer._ray=()=>({o:[0,4,2],d:[1,-1,0]});
+  renderer.pick=(_x,_y,opts)=>opts.walls ? {type:"wall",id:wall.id} : null;
+  renderer.pickModel=()=>({id:"smithy",x:1.5,y:2.5,z:2,up:1});
+  tile.flags[MODULE_ID].shape="wooden-square-table";
+  withGlobals(globals,()=>{
+    assert.equal(pickPlacementHit(view,{}),null);
+    wall.ax=3;
+    assert.equal(pickPlacementHit(view,{}).id,"smithy");
+    renderer.pickModel=()=>null;
+    assert.equal(pickPlacementHit(view,{}).id,tile.id);
+    wall.ax=1;
+    assert.equal(pickPropSurface(view,{},{}),null);
+    renderer._cutBox=()=>1;
+    assert.equal(pickPlacementHit(view,{}).id,tile.id);
+  });
+});
+
+test("启用 Token 视野时原生 GLB 和程序化道具遵循同一探索记忆规则",()=>{
+  const {globals,renderer,view,scene}=makePlacementContext();
+  scene.tiles.length=0;
+  globals.canvas.visibility={tokenVision:true};
+  Object.assign(view,{renderer,_xy:()=>[0,0]});
+  renderer._ray=()=>({o:[2,4,2],d:[0,-1,0]});
+  renderer.pickModel=()=>({id:"smithy",x:2,y:2,z:2,up:1});
+  renderer.visOn=true;
+  renderer.visAt=()=>0;
+  renderer.memAt=()=>0;
+  withGlobals(globals,()=>{
+    assert.equal(pickPlacementHit(view,{}),null);
+    renderer.memAt=()=>.45;
+    assert.equal(pickPlacementHit(view,{}).id,"smithy");
+    renderer.memAt=()=>0;
+    renderer.visAt=()=>1;
+    assert.equal(pickPlacementHit(view,{}).id,"smithy");
+  });
+});
+
+test("叠放与烟囱附着不能穿过关闭的门，打开后仍受后方墙体遮挡",()=>{
+  const {globals,renderer,view,scene}=makePlacementContext();
+  scene.tiles.length=0;
+  Object.assign(view,{renderer,_xy:()=>[0,0]});
+  const door={id:"door",ax:0,az:2,ux:1,uz:0,len:4,y0:0,y1:4,open:false};
+  renderer._doorBoxes=[door];
+  renderer._ray=()=>({o:[2,4,0],d:[0,-.6,.8]});
+  renderer.pickModel=()=>({id:"smithy",x:2,y:1,z:4,up:1});
+  withGlobals(globals,()=>{
+    assert.equal(pickPlacementHit(view,{}),null);
+    assert.equal(pickPropSurface(view,{},{}),null);
+    door.open=true;
+    assert.equal(pickPlacementHit(view,{}).id,"smithy");
+    assert.equal(pickPropSurface(view,{},{}).liftFt,10);
+    renderer._wallBoxes=[{...door,id:"wall",az:3}];
+    renderer.pick=(_x,_y,opts)=>opts.doors ? {type:"door",id:"door"} : {type:"wall",id:"wall"};
+    assert.equal(pickPlacementHit(view,{}),null);
+    renderer.pick=()=>null;
+    door.open=false;
+    door.az=5;
+    assert.equal(pickPlacementHit(view,{}).id,"smithy");
+  });
+});
+
+test("F 交互和摆放按同一条射线选择最近模型，前方木箱遮挡后方宝箱",()=>{
+  const {globals,renderer,view,scene,tile}=makePlacementContext();
+  Object.assign(view,{renderer,_xy:()=>[0,0]});
+  globals.canvas.visibility={tokenVision:false};
+  const chest={id:"chest",flags:{[RUTZ_MODULE_ID]:{
+    tileMode:"model",model:"modules/"+MODULE_ID+"/resource/presets/lacquer-chest.glb"
+  }}};
+  scene.tiles.push(chest);
+  renderer._ray=()=>({o:[2,4,0],d:[0,-.6,.8]});
+  renderer.pickModel=()=>({id:chest.id,x:2,y:1,z:4,up:1});
+  renderer.pick=()=>({type:"cell"});
+  withGlobals(globals,()=>{
+    tile.y=300;
+    assert.equal(pickPlacementHit(view,{}).id,tile.id);
+    assert.equal(interactionAt(view,0,0),null);
+    tile.y=500;
+    tile.elevation=0;
+    assert.equal(pickPlacementHit(view,{}).id,chest.id);
+    assert.equal(interactionAt(view,0,0).tile,chest);
+    for (const type of ["token","door"]) {
+      renderer.pick=()=>({type});
+      assert.equal(interactionAt(view,0,0),null);
+    }
   });
 });

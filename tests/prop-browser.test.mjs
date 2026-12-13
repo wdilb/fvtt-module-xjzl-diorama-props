@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
-import { applyAppearanceToTileTargets, BUILTIN_GROUPS, BUILTIN_PRESETS, buildPresetTileCreateData, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/props/prop-browser.mjs";
+import { applyAppearanceToTileTargets, BUILTIN_GROUPS, BUILTIN_PRESETS, buildPresetTileCreateData, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, isPlacingProp, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/props/prop-browser.mjs";
 import { DEFAULT_APPEARANCE, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props/props-data.mjs";
 
 function loadHandlebars() {
@@ -44,7 +44,7 @@ test("立体道具关闭和最小化时，Foundry 的行内尺寸应能覆盖窗
 });
 
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 49);
+  assert.equal(BUILTIN_PRESETS.length, 64);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -90,9 +90,11 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
   assert.equal(BUILTIN_PRESETS[8].appearance.shape, "mountain-pine");
   assert.equal(BUILTIN_PRESETS[9].appearance.shape, "mountain-boulder");
   assert.deepEqual(BUILTIN_PRESETS[9].footprint, { width: 2, depth: 1 });
-  assert.deepEqual(BUILTIN_PRESETS.slice(10, 13).map(({ appearance }) => appearance.shape),
-    ["cherry-blossom-tree", "weeping-willow", "weathered-rock-cluster"]);
+  assert.deepEqual(BUILTIN_PRESETS.slice(10, 13).map(({ id }) => id),
+    ["sakura", "weeping-willow", "weathered-rock-cluster"]);
 
+  assert.equal(BUILTIN_PRESETS.filter(p => p.name.includes("樱")).filter(p => !p.effect).length, 1);
+  assert.match(BUILTIN_PRESETS[10].glbAsset.src, /sakura\.glb$/);
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   for (const [path, requiresAlpha] of [
     ["../resource/presets/ironbound-crate-top-view.png", true],
@@ -145,7 +147,7 @@ test("单体道具归入其他摆件，目录缩略图选择覆盖全部摆件",
   assert.deepEqual(BUILTIN_GROUPS.find((group) => group.id === "decor").presets, [
     "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage", "lacquer-chest", "treasure-hoard"
   ]);
-  assert.equal(BUILTIN_GROUPS.length, 7);
+  assert.equal(BUILTIN_GROUPS.length, 8);
   assert.deepEqual(BUILTIN_GROUPS.flatMap(group => group.presets).sort(), BUILTIN_PRESETS.map(p => p.id).sort());
 });
 
@@ -746,6 +748,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     await app.place();
     assert.equal(app.lastCloseOptions.animate, false, "启动摆放应跳过收缩动画");
     assert.equal(app.state, ApplicationV2.RENDER_STATES.CLOSED, "接管画布输入前应完成面板关闭");
+    assert.equal(isPlacingProp(view), true);
     const escapeHandler = claimedKeyHandler;
     let escapePrevented = false;
     assert.equal(typeof escapeHandler, "function", "摆放会话通过 Rutz claimKeys 注册 Esc");
@@ -754,6 +757,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       preventDefault() { escapePrevented = true; }
     }), true, "Rutz 捕获器应独占消费摆放期间的 Esc");
     assert.equal(escapePrevented, true);
+    assert.equal(isPlacingProp(view), false);
     assert.equal(claimedKeyHandler, null, "Esc 取消后注销按键声明");
     assert.equal(releasedKeyClaims, 1);
     assert.equal(windowListeners.has("pointerdown"), false);
@@ -840,8 +844,15 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 2);
 
     assert.equal(openPropBrowser(view), true);
+    game.modules.get(RUTZ_MODULE_ID).api.surfaceSpot = () => ({ x:123, y:284, liftFt:7.5 });
+    const floor = previewData.elevation;
+    await app.place();
+    await windowListeners.get("pointerdown")({ ...pointerEvent("pointerdown",40,60), shiftKey:true });
+    await windowListeners.get("pointerup")(pointerEvent("pointerup",40,60));
+    assert.deepEqual([previewData.x,previewData.y,previewData.elevation],[123,284,floor+7.5]);
+    assert.equal(openPropBrowser(view), true);
     const browserContext = await app._prepareContext({});
-    assert.equal(browserContext.groups.length, 7);
+    assert.equal(browserContext.groups.length, 8);
     assert.equal(browserContext.showAll, true);
     assert.deepEqual(browserContext.variants.map(({ id }) => id), BUILTIN_GROUPS.flatMap(group => group.presets));
     app.chooseGroup("buildings");
@@ -1201,3 +1212,16 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
 function applyingButtonDisabled(button) {
   return button.disabled && button.attributes.get("aria-busy") === "true";
 }
+
+test("模型与粒子叠放保留尺寸和图块配置，标高叠加在当前楼层上", () => {
+  for (const id of ["wooden-square-table","sealed-wine-jar","fx-smoke"]) {
+    const preset = BUILTIN_PRESETS.find(p => p.id === id);
+    const args = {preset, appearance:preset.appearance, center:{x:200,y:300}, gridSize:100,
+      bounds:defaultPlacementBounds({col:1,row:2},preset), level:{id:"L",elevation:{bottom:15}},
+      scene:{levels:[{},{}]}};
+    const ground = buildPresetTileCreateData(args);
+    assert.equal(ground.elevation,15);
+    const stacked = buildPresetTileCreateData({...args,surface:{x:107,y:322,liftFt:6.5}});
+    assert.deepEqual(stacked,{...ground,x:107,y:322,elevation:21.5});
+  }
+});

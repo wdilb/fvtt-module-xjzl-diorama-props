@@ -44,6 +44,13 @@
           <h2>{{previewName}}</h2>
           {{#if hasSelection}}<span class="xjzl-prop-selection">已选 {{selectedCount}} 个图块</span>{{/if}}
         </div>
+        {{#if propActions.length}}
+        <div class="xjzl-prop-preset-options">
+          {{#each propActions}}
+          <button type="button" data-action="changeProp" data-state="{{id}}" {{#if current}}disabled{{/if}}>{{name}}</button>
+          {{/each}}
+        </div>
+        {{/if}}
         {{#if placementFootprint}}
         <div class="xjzl-prop-preset-options">
           <span>{{#unless isNativeModelPreset}}单击占地 {{/unless}}{{placementFootprint}}</span>

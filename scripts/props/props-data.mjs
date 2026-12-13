@@ -199,9 +199,13 @@ export async function enableTile(tile, options = {}) {
 export async function disableTile(tile) {
   const doc = asTileDocument(tile);
   const current = doc.flags?.[MODULE_ID];
-  if (!current) return doc;
+  if (!current || (!current.enabled && !current._managedRutzDisplay && (current.fx || current.motion))) return doc;
 
-  const update = { [`flags.-=${MODULE_ID}`]: null };
+  // 粒子及交互状态独立于程序化外观，停用外观时保留。
+  const update = current.fx || current.motion
+    ? Object.fromEntries(Object.keys(current).filter(key => key !== "fx" && key !== "motion")
+      .map(key => ["flags." + MODULE_ID + ".-=" + key, null]))
+    : { [`flags.-=${MODULE_ID}`]: null };
   const managed = current._managedRutzDisplay;
   const rutzFlags = doc.flags?.[RUTZ_MODULE_ID] ?? {};
   if (managed?.managedValue === "3d" && rutzFlags.show === managed.managedValue) {

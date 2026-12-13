@@ -1,3 +1,6 @@
+import { appendEffectConfig } from "./prop-effect-config.mjs";
+import { EFFECTS, emitterKind, hasChimney } from "./prop-particles.mjs";
+import { propActions, setPropState } from "./prop-motion.mjs";
 import {
   CARVED_COFFIN_TOP_TEXTURE,
   DEFAULT_APPEARANCE,
@@ -104,6 +107,15 @@ const STATIC_PROP_PRESETS = [
   { id: "drum-stool", name: "锦面鼓凳", width: 0.54, depth: 0.54, height: 0.48 },
   { id: "shop-counter", name: "掌柜柜台", width: 2.8, depth: 0.92, height: 1.38 },
   { id: "scroll-shelf", name: "藏经书架", width: 2.25, depth: 0.62, height: 2.15 },
+  { id: "waterwheel", name: "溪畔水车", width: 2.24, depth: 1.18, height: 2.36 },
+  { id: "camphor", name: "香樟树", width: 2.8, depth: 2.6, height: 3.1 },
+  { id: "meadow-grass", name: "短青草丛", width: 1.15, depth: 0.86, height: 0.26 },
+  { id: "foxtail", name: "狗尾草丛", width: 0.95, depth: 0.75, height: 0.82 },
+  { id: "fern", name: "青蕨丛", width: 1.12, depth: 0.94, height: 0.56 },
+  { id: "poppies", name: "虞美人花丛", width: 1, depth: 0.82, height: 0.65 },
+  { id: "lavender", name: "薰衣草丛", width: 0.94, depth: 0.76, height: 0.66 },
+  { id: "daisies", name: "野雏菊丛", width: 0.9, depth: 0.7, height: 0.52 },
+  { id: "sakura", name: "樱花树", width: 2.8, depth: 2.4, height: 2.65 },
   { id: "lacquer-chest", name: "鎏金宝箱", width: 1.12, depth: 0.72, height: 0.76 },
   { id: "treasure-hoard", name: "满藏宝箱", width: 1.12, depth: 0.94, height: 1.13 }
 ].map(({ id, name, width, depth, height }) => {
@@ -298,23 +310,7 @@ const BASE_PRESETS = Object.freeze([
       sideTexture: MOUNTAIN_BOULDER_SIDE_TEXTURE
     })
   }),
-  Object.freeze({
-    id: "cherry-blossom-tree",
-    name: "樱花树",
-    topView: "modules/xjzl-diorama-props/resource/presets/cherry-blossom-tree-top-view.png",
-    topViewScale: 1.20,
-    footprint: Object.freeze({ width: 2, depth: 2 }),
-    appearance: Object.freeze({
-      ...DEFAULT_APPEARANCE,
-      shape: "cherry-blossom-tree",
-      footprintScale: 1.02,
-      height: 2.30,
-      topColor: "#be8d91",
-      sideColor: "#665046",
-      topTexture: "modules/xjzl-diorama-props/resource/materials/cherry-blossom-tree-top.png",
-      sideTexture: "modules/xjzl-diorama-props/resource/materials/cherry-blossom-tree-side.png"
-    })
-  }),
+  STATIC_PROP_PRESETS.find(p => p.id === "sakura"),
   Object.freeze({
     id: "weeping-willow",
     name: "垂柳",
@@ -379,7 +375,12 @@ export const BUILTIN_PRESETS = Object.freeze([
   })),
   ...HOUSE_PRESETS,
   ...GATE_PRESETS,
-  ...STATIC_PROP_PRESETS
+  ...STATIC_PROP_PRESETS.filter(p => p.id !== "sakura"),
+  ...Object.entries(EFFECTS).map(([kind,{name}])=>({
+    id:"fx-"+kind, effect:kind, name, preserveProgrammaticDraft:true,
+    appearance:DEFAULT_APPEARANCE, footprint:{width:2, depth:2},
+    topView:"modules/"+MODULE_ID+"/resource/presets/fx-"+kind+".png"
+  }))
 ]);
 
 /** 内置目录的单条预设入口与可选款式分组。 */
@@ -388,13 +389,14 @@ export const BUILTIN_GROUPS = [
     "city-gate", "mountain-gate", "herb-shop", "smithy", "escort-hall", "timber-stairs") },
   { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "banquet-table", "landscape-screen", "weapon-rack", "silk-bed",
     "tavern-table", "tea-court", "drum-stool", "shop-counter", "scroll-shelf"] },
-  { id: "transport", name: "舟车", presets: ["awning-boat", "canopy-carriage"] },
-  { id: "planters", name: "盆栽", presets: ["bamboo-planter", "grass-planter", "flower-planter"] },
-  { id: "trees", name: "树木", presets: ["mountain-pine", "cherry-blossom-tree", "weeping-willow"] },
+  { id: "transport", name: "舟车", presets: ["awning-boat", "canopy-carriage", "waterwheel"] },
+  { id: "planters", name: "花草盆栽", presets: ["meadow-grass", "foxtail", "fern", "poppies", "lavender", "daisies", "bamboo-planter", "grass-planter", "flower-planter"] },
+  { id: "trees", name: "树木", presets: ["mountain-pine", "sakura", "weeping-willow", "camphor"] },
   { id: "rocks", name: "岩石", presets: ["mountain-boulder", "weathered-rock-cluster"] },
   { id: "decor", name: "其他摆件", presets: [
     "ironbound-crate", "stone-well", "wooden-training-dummy", "carved-stone-coffin", "sealed-wine-jar", "stone-lantern", "seated-skeleton", "iron-cage", "lacquer-chest", "treasure-hoard"
-  ] }
+  ] },
+  { id:"effects", name:"环境特效", presets:Object.keys(EFFECTS).map(kind=>"fx-"+kind) }
 ];
 const DEFAULT_PRESET = BUILTIN_PRESETS.find((preset) => BUILTIN_GROUPS[0].presets.includes(preset.id))
   ?? BUILTIN_PRESETS[0];
@@ -411,6 +413,11 @@ let BrowserApplication;
 let browserInstance = null;
 let tilePickerApiState = null;
 let placementState = null;
+
+/** 摆放工具接管指针期间暂停同一视图的悬停交互。 */
+export function isPlacingProp(view) {
+  return placementState?.view === view;
+}
 
 function setPropPanelButtonOn(on) {
   game.modules?.get?.(RUTZ_MODULE_ID)?.api?.setPanelButtonOn?.(PROP_PANEL_BUTTON_ID, on);
@@ -542,11 +549,11 @@ export async function applyAppearanceToTileTargets({ targets, appearance, enable
   };
 }
 
-/** 原生 Rutz 模型与 Props 图块由其所属模块管理，外观面板不得接管。 */
+/** 原生模型、独立发射器与 Rutz Props 图块不接受程序化外观。 */
 function isRutzOwnedTile(tile) {
   const rutzFlags = tile?.flags?.[RUTZ_MODULE_ID] ?? {};
   const hasRutzPropsItem = RUTZ_PROPS_MODULE_IDS.some((id) => tile?.flags?.[id]?.item);
-  return (rutzFlags.tileMode === "model" && !readAppearance(tile)) || hasRutzPropsItem;
+  return Boolean(emitterKind(tile)) || (rutzFlags.tileMode === "model" && !readAppearance(tile)) || hasRutzPropsItem;
 }
 
 /** 为新图块指定当前楼层，并沿用 Rutz 多楼层的有限底部标高基准。 */
@@ -581,8 +588,8 @@ export function defaultPlacementBounds(start, preset) {
   return { left: start.col, top: start.row, width, height, right: start.col + width, bottom: start.row + height };
 }
 
-/** 生成内置预设的原生 TileConfig 初始数据；GLB 只登记 Rutz 原生模型字段。 */
-export function buildPresetTileCreateData({ preset, appearance, center, gridSize, bounds, level, scene }) {
+/** 生成原生 TileConfig 初值。发射器用标记图定位，GLB 只登记 Rutz 原生模型字段。 */
+export function buildPresetTileCreateData({ preset, appearance, center, gridSize, bounds, level, scene, surface = null }) {
   if (!preset?.topView || !Number.isFinite(gridSize) || gridSize <= 0
       || !Number.isFinite(center?.x) || !Number.isFinite(center?.y) || !bounds) {
     throw new Error("道具预设的顶视图、网格尺寸或摆放中心不可用。");
@@ -602,7 +609,9 @@ export function buildPresetTileCreateData({ preset, appearance, center, gridSize
     y: Math.round(center.y),
     width: Math.round(gridSize * (modelSize?.width ?? bounds.width)),
     height: Math.round(gridSize * (modelSize?.depth ?? bounds.height)),
-    flags: preset.glbAsset ? {
+    flags: preset.effect ? {
+      [RUTZ_MODULE_ID]: { show: "3d", tileMode: MANAGED_RUTZ_TILE_MODE }
+    } : preset.glbAsset ? {
       [RUTZ_MODULE_ID]: { show: "3d", tileMode: "model", model: preset.glbAsset.src }
     } : {
       [MODULE_ID]: {
@@ -620,6 +629,12 @@ export function buildPresetTileCreateData({ preset, appearance, center, gridSize
     }
   };
   Object.assign(createData, placementLevelDefaults(level, scene));
+  // 表面命中的坐标已经是场景像素，标高则相对于当前楼层。
+  if (surface) {
+    createData.x = Math.round(surface.x);
+    createData.y = Math.round(surface.y);
+    createData.elevation = (createData.elevation ?? 0) + surface.liftFt;
+  }
   return createData;
 }
 
@@ -674,6 +689,18 @@ export function pickPlacementStart(view, clientX, clientY) {
   return view.renderer?.pick?.(point[0], point[1], { doors: false, tokenFootprintFallback: false }) ?? null;
 }
 
+/** 单击铁匠铺附着青烟，仅更新原 Tile，保留已有特效和 GM 调整过的参数。 */
+export async function attachChimneySmoke(tile) {
+  if (!game.user?.isGM || !hasChimney(tile) || tile.hidden || !tile.update) return false;
+  const fx = tile.flags[MODULE_ID]?.fx;
+  if (fx?.kind && !["smoke","off"].includes(fx.kind)) return false;
+  if (fx?.kind === "smoke" && fx.origin !== "base") return true;
+  const prefix = "flags."+MODULE_ID+".fx.";
+  await tile.update({ [prefix+"kind"]:"smoke", [prefix+"origin"]:"chimney",
+    [prefix+"offset"]:0, [prefix+"color"]:fx?.kind === "smoke" ? fx.color ?? EFFECTS.smoke.color : EFFECTS.smoke.color });
+  return true;
+}
+
 function configurePropTileConfig(application, element) {
   if (application?.constructor?.name !== "TileConfig" || application.document?.documentName !== "Tile") return;
   if (!checkRutzCompatibility().compatible) return;
@@ -682,6 +709,8 @@ function configurePropTileConfig(application, element) {
   if (!root) return;
   const windowRoot = application.element instanceof HTMLElement ? application.element : root.closest?.(".application, .window-app") ?? root;
   const managedProp = Boolean(readAppearance(document));
+  const emitter = emitterKind(document);
+  appendEffectConfig(root, document);
   windowRoot.classList.add("xjzl-rutz-tile-config");
   const fit = () => {
     if (!windowRoot.isConnected) return;
@@ -704,7 +733,7 @@ function configurePropTileConfig(application, element) {
     if (rutzApi?.isOpen && typeof rutzApi.toTop === "function") rutzApi.toTop(windowRoot);
     const rutzGroup = root.querySelector(".rdio-tile-mode");
     if (!rutzGroup) return;
-    if (managedProp) {
+    if (managedProp || emitter) {
       rutzGroup.classList.add("xjzl-prop-rutz-managed");
       const tileMode = rutzGroup.querySelector(`select[name="flags.${RUTZ_MODULE_ID}.tileMode"]`);
       if (tileMode) {
@@ -715,7 +744,7 @@ function configurePropTileConfig(application, element) {
       const hint = rutzGroup.querySelector(".hint");
       if (hint && !hint.classList.contains("xjzl-prop-rutz-hint")) {
         hint.classList.add("xjzl-prop-rutz-hint");
-        hint.textContent = "立体道具使用本模组的实体模型；Rutz 自带的平铺图像与立牌已停用。上方显示选项仍可控制普通 2D 画布中的顶视图。";
+        hint.textContent = emitter ? "编辑图块时，小星标表示发射器中心。请保留仅 3D 显示。" : "立体道具使用本模组的实体模型；Rutz 自带的平铺图像与立牌已停用。上方显示选项仍可控制普通 2D 画布中的顶视图。";
       }
     }
   };
@@ -746,6 +775,8 @@ export function enforceManagedPropTileMode(tile, updateData) {
   const disabling = Object.hasOwn(data, `flags.-=${MODULE_ID}`)
     || Object.hasOwn(nestedFlags ?? {}, `-=${MODULE_ID}`)
     || data[`flags.${MODULE_ID}.enabled`] === false
+    || Object.hasOwn(data, `flags.${MODULE_ID}.-=enabled`)
+    || Object.hasOwn(propUpdate ?? {}, "-=enabled")
     || propUpdate?.enabled === false;
   const managedMode = tile?.flags?.[MODULE_ID]?._managedRutzDisplay?.managedTileMode;
   if (!readAppearance(tile) || managedMode !== MANAGED_RUTZ_TILE_MODE || disabling) return false;
@@ -786,6 +817,17 @@ function appClass() {
       window: { title: "立体道具", icon: "fa-solid fa-boxes-stacked", resizable: true },
       position: { width: 1080, height: 710 },
       actions: {
+        changeProp: async function (_event, target) {
+          const tile = this.selectedTiles[0];
+          if (this.sceneId !== canvas.scene?.id || !sameTileTargets(this.selectedTiles, currentTileDocuments())) {
+            ui.notifications.warn("图块选区已改变，请重新打开立体道具面板。");
+            return;
+          }
+          try {
+            await setPropState(tile, target.dataset.state);
+            this.render({ force: true });
+          } catch (error) { notifyError("切换道具状态失败。", error); }
+        },
         chooseGroup: function (_event, target) { this.chooseGroup(target.dataset.groupId); },
         choosePreset: function (_event, target) { this.choosePreset(target.dataset.presetKey); },
         returnToProgrammaticDraft: function () { this.returnToProgrammaticDraft(); },
@@ -858,7 +900,7 @@ function appClass() {
       const nativeSelection = !preset && Boolean(selectedTile) && this.selectedTiles.every(isRutzOwnedTile);
       const selectedModel = nativeSelection ? selectedTile.flags?.[RUTZ_MODULE_ID]?.model : null;
       const nativePreview = selectedModel && BUILTIN_PRESETS.find(entry => entry.glbAsset?.src === selectedModel);
-      const isNativeModelPreset = Boolean(preset?.glbAsset || nativeSelection);
+      const isNativeModelPreset = Boolean(preset?.glbAsset || preset?.effect || nativeSelection);
       const hasProceduralAppearance = !isNativeModelPreset
         || Boolean(preset && preset.appearance.shape !== DEFAULT_APPEARANCE.shape);
       const rutzModeChanged = this.selectedTiles.some((tile) => {
@@ -886,8 +928,11 @@ function appClass() {
         hasProceduralAppearance,
         nativeModelOnly: isNativeModelPreset && !hasProceduralAppearance,
         canReturnToProgrammaticDraft: Boolean(this.programmaticDraft),
-        appearanceEditHint: preset?.glbAsset
-          ? "摆放后在「图块设置」调整模型，在「摆放方式」调色。"
+        propActions: !preset && this.selectedTiles.length === 1 ? propActions(selectedTile) : [],
+        appearanceEditHint: preset?.effect === "smoke"
+          ? "单击炉火铁匠铺让烟从烟囱口冒出。Shift + 单击模型顶面可独立摆放。"
+          : preset?.effect || (!preset && emitterKind(selectedTile)) ? "拖动可设置粒子范围，Shift + 单击可放在模型顶面。参数在图块设置中调整。" : preset?.glbAsset
+          ? "Shift + 左键单击模型顶面可叠放。摆放后在「图块设置」调整模型，在「摆放方式」调色。"
           : nativeSelection ? "在「图块设置」调整模型，在「摆放方式」调色。" : "",
         customPresets: presets.filter((entry) => entry.kind === "custom").map((entry) => ({
           ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance)
@@ -1045,7 +1090,7 @@ function appClass() {
       this.selectedPresetKey = key;
       // 固定 GLB 不使用程序化外观；保留编辑中的草稿，避免应用/保存时写入 GLB 的贴图路径。
       this.draft = appearanceDraft;
-      if (!preset.glbAsset && !returningToDraft) this.enabled = true;
+      if (!preset.glbAsset && !preset.effect && !returningToDraft) this.enabled = true;
       this.status = "";
       this.render({ force: true });
     }
@@ -1169,7 +1214,7 @@ function appClass() {
         return;
       }
       const appearance = this.readDraft();
-      if (!preset.glbAsset && !this.enabled) {
+      if (!preset.glbAsset && !preset.effect && !this.enabled) {
         ui.notifications.warn("新建立体图块需要启用立体外观。");
         return;
       }
@@ -1292,16 +1337,16 @@ function armTilePlacement(view, preset, appearance) {
   const clickBounds = defaultPlacementBounds({ col: 0, row: 0 }, preset);
   const clickFootprint = `${clickBounds.width} × ${clickBounds.height}`;
   const fixedModel = preset.glbAsset ?? null;
-  const clickInstruction = fixedModel
+  const clickInstruction = preset.effect === "smoke" ? "单击炉火铁匠铺可直接附着到烟囱，拖动可独立摆放" : fixedModel
     ? `单击按模型默认尺寸 ${fixedModel.dimensions.width} × ${fixedModel.dimensions.depth} 格摆放`
     : `直接单击按预设占地 ${clickFootprint} 格，拖动可自定范围`;
   const state = { view, sceneId, levelId, preset, cleanup: null, mapWaitNotified: false, drag: null, rangeElement: null };
   const banner = document.createElement("div");
   banner.className = "xjzl-prop-placement";
   const message = document.createElement("span");
+  const instruction = "摆放「"+preset.name+"」："+clickInstruction+"。Shift + 左键单击模型顶面可叠放。";
   message.textContent = placementMapIsReady(view, sceneId, levelId, canvas.scene)
-    ? `摆放「${preset.name}」：按住左键拖动选择占地范围；${clickInstruction}，松开后打开原生图块配置。`
-    : `等待 Rutz 加载当前楼层地图；地图就绪后再点击或拖动地面范围。`;
+    ? instruction : "等待 Rutz 加载当前楼层地图；地图就绪后再点击或拖动地面范围。";
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.textContent = "取消";
@@ -1379,15 +1424,41 @@ function armTilePlacement(view, preset, appearance) {
     // 摆放期间的画布指针手势均由本监听消费，避免无效命中继续触发 XJZL/Rutz 原生手势。
     event.preventDefault();
     event.stopImmediatePropagation();
-    const hit = pickPlacementStart(view, event.clientX, event.clientY);
-    if (hit?.type !== "cell") {
+    const hit = event.shiftKey ? null : pickPlacementStart(view, event.clientX, event.clientY);
+    let chimney = null;
+    let surface = null;
+    if (event.shiftKey) {
+      try {
+        surface = surfacePicker ? surfacePicker(view, event, preset) : game.modules.get(RUTZ_MODULE_ID)?.api?.surfaceSpot?.(event);
+      } catch (error) {
+        notifyError("模型表面拾取失败，可松开 Shift 在地面摆放。", error);
+        return;
+      }
+      if (!surface || ![surface.x,surface.y,surface.liftFt].every(Number.isFinite)) {
+        ui.notifications.warn("请按住 Shift 单击模型的朝上表面，或松开 Shift 在地面摆放。");
+        return;
+      }
+    } else if (preset.effect === "smoke" && view.renderer?.opts?.models !== "off") {
+      try {
+        const model = placementPicker?.(view, event);
+        const tile = model && canvas.scene.tiles?.get?.(model.id);
+        if (hasChimney(tile) && !tile.hidden) chimney = tile;
+      } catch (error) {
+        notifyError("烟囱拾取失败，未修改建筑。", error);
+        return;
+      }
+    }
+    const start = chimney || surface ? pickPlacementGround(view, event.clientX, event.clientY) : hit;
+    if (!chimney && !surface && start?.type !== "cell") {
       ui.notifications.warn("请在地面格子上开始摆放；按住左键拖动可设置占地，按 Escape 可取消。");
       return;
     }
     state.drag = {
       pointerId: event.pointerId,
-      start: hit,
-      end: hit,
+      chimney,
+      surface,
+      start,
+      end: start,
       startX: event.clientX,
       startY: event.clientY,
       moved: false
@@ -1397,8 +1468,10 @@ function armTilePlacement(view, preset, appearance) {
     } catch (error) {
       console.warn(`${MODULE_ID} | 无法捕获范围拖动指针，将继续监听窗口事件。`, error);
     }
-    message.textContent = `拖动选择「${preset.name}」的占地范围；${clickInstruction}，松开后打开原生图块配置。`;
-    updatePlacementRangePreview(state);
+    message.textContent = instruction;
+    if (chimney) message.textContent = "松开后为铁匠铺烟囱添加青烟，拖动则改为地面范围。";
+    else if (surface) message.textContent = "松开后按模型表面标高摆放，拖动则改为地面范围。";
+    else updatePlacementRangePreview(state);
     window.addEventListener("pointermove", onPointerMove, true);
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("pointercancel", onPointerCancel, true);
@@ -1427,6 +1500,7 @@ function armTilePlacement(view, preset, appearance) {
       return;
     }
     const bounds = placementCellBounds(state.drag.start, hit);
+    if (!bounds) return;
     message.textContent = `占地范围：${bounds.width} × ${bounds.height} 格；松开鼠标打开原生图块配置。`;
     updatePlacementRangePreview(state);
   };
@@ -1447,16 +1521,29 @@ function armTilePlacement(view, preset, appearance) {
       return;
     }
     const moved = state.drag.moved || Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) > 6;
+    const chimney = state.drag.chimney;
+    if (!moved && chimney) {
+      cleanup();
+      try {
+        if (canvas.scene.tiles.get(chimney.id) !== chimney) return;
+        if (await attachChimneySmoke(chimney)) ui.notifications.info("青烟已附着到铁匠铺烟囱，可在铁匠铺的图块设置中调整。");
+        else ui.notifications.warn("未更改现有特效，请在铁匠铺的图块设置中选择香炉青烟。");
+      } catch (error) {
+        notifyError("无法给铁匠铺添加青烟。", error);
+      }
+      return;
+    }
+    const surface = !moved && state.drag.surface;
     const end = moved ? pickPlacementGround(view, event.clientX, event.clientY) : state.drag.start;
-    if (end?.type !== "cell") {
+    if (!surface && (end?.type !== "cell" || state.drag.start?.type !== "cell")) {
       state.drag = null;
       rangeElement.hidden = true;
-      message.textContent = `拖动选择「${preset.name}」的占地范围；${clickInstruction}，松开后打开原生图块配置。`;
+      message.textContent = instruction;
       ui.notifications.warn("请在地面格子上松开鼠标以完成摆放范围选择。");
       return;
     }
     state.drag.end = end;
-    const bounds = fixedModel
+    const bounds = surface ? defaultPlacementBounds({col:0,row:0},preset) : fixedModel
       ? defaultPlacementBounds(end, preset)
       : moved ? placementCellBounds(state.drag.start, end) : defaultPlacementBounds(state.drag.start, preset);
     cleanup();
@@ -1471,7 +1558,7 @@ function armTilePlacement(view, preset, appearance) {
         y: originY + (bounds.top + bounds.height / 2) * size
       };
       const createData = buildPresetTileCreateData({
-        preset, appearance, center, gridSize: size, bounds, level: canvas.level, scene: canvas.scene
+        preset, appearance, center, gridSize: size, bounds, level: canvas.level, scene: canvas.scene, surface
       });
       if (typeof canvas.tiles?._createPreview !== "function") {
         throw new Error("本机 Foundry TilesLayer._createPreview 接口不可用，未创建图块。");
@@ -1491,7 +1578,7 @@ function armTilePlacement(view, preset, appearance) {
     event.stopImmediatePropagation();
     state.drag = null;
     rangeElement.hidden = true;
-    message.textContent = `拖动选择「${preset.name}」的占地范围；${clickInstruction}，松开后打开原生图块配置。`;
+    message.textContent = instruction;
   };
   cancel.addEventListener("click", cleanup);
   // 在 window 捕获阶段先于 XJZL/Rutz 的画布放置监听接管该次点击。
@@ -1512,8 +1599,12 @@ export function cancelPropPlacement(view = null) {
   placementState.cleanup();
 }
 
-/** 注册保存在当前世界的自定义外观预设。 */
-export function installPropBrowser() {
+let surfacePicker, placementPicker;
+
+/** 注册预设与图块配置，由适配层提供跨模型的表面拾取。 */
+export function installPropBrowser(pickSurface, pickHit) {
+  placementPicker = pickHit;
+  surfacePicker = pickSurface;
   Hooks.on("renderTileConfig", configurePropTileConfig);
   // preUpdateTile 将 false 视为取消信号；这里仅执行模式修正，不透传辅助函数结果。
   Hooks.on("preUpdateTile", (tile, updateData) => {

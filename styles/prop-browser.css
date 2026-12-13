@@ -37,6 +37,52 @@ body.rdio-open:has(#rutz-diorama > .xjzl-diorama-vision-blocked) #token-hud {
   overscroll-behavior: contain;
 }
 
+.rdio-root .xjzl-emitter-pin,
+.rdio-root .xjzl-prop-interact {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  background: #211b16e6;
+  border: 1px solid #e4be79;
+  color: #ffdfa1;
+  box-shadow: 0 1px 4px #0008;
+}
+.rdio-root .xjzl-emitter-pin {
+  top: 0;
+  left: 0;
+  width: 17px;
+  height: 17px;
+  line-height: 15px;
+  font-size: 12px;
+  border-radius: 50%;
+  text-align: center;
+}
+.rdio-root .xjzl-prop-interact {
+  transform: translate(-50%, -100%);
+  border-radius: 5px;
+  padding: 4px 9px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.xjzl-tile-effects {
+  margin-block: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-light-tertiary, #88704e66);
+  border-radius: 5px;
+}
+.xjzl-tile-effects summary { cursor: pointer; font-weight: 600; }
+.xjzl-tile-effects .form-group {
+  display: grid;
+  grid-template-columns: minmax(9em, 1fr) minmax(0, 1fr);
+  align-items: center;
+  margin-top: 6px;
+}
+.xjzl-tile-effects fieldset { padding: 0; margin: 0; border: 0; }
+.xjzl-tile-effects .form-group[hidden],
+.xjzl-tile-effects fieldset[hidden] { display: none; }
+.xjzl-tile-effects input { width: 100%; }
+
 .xjzl-rutz-tile-config .rdio-tile-mode .form-fields {
   display: grid !important;
   grid-template-columns: repeat(2, minmax(0, 1fr));

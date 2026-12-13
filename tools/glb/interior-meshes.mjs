@@ -222,20 +222,26 @@ function shelf(b) {
 }
 
 /** 两款共用箱体，以后缘为铰轴旋转整套箱盖，内外纹饰跟随盖板。 */
-function chest(b,open) {
+/** 记录箱盖和内藏物的顶点区间，供现有两款 GLB 独立驱动部件。 */
+export function chest(b,open,record = () => {}) {
+  const moving = (m, draw) => {
+    const start = b.parts[m].positions.length / 3;
+    draw();
+    record("lid", m, start, b.parts[m].positions.length / 3);
+  };
   const angle = open ? 1.77 : 0;
   const hinge = ([x,y,z]) => [x,.498+y*cos(angle)-z*sin(angle),.328+y*sin(angle)+z*cos(angle)];
   const lid = {
     box(m,x,y,z,w,h,d) {
       const p = (a,c,e) => hinge([x+a*w/2,y+c*h/2,z+e*d/2]);
-      const face = (points,normal) => b.quad(m,...points,normal);
+      const face = (points,normal) => moving(m,()=>b.quad(m,...points,normal));
       for (const s of sides) {
         face([p(s,-1,-1),p(s,-1,1),p(s,1,1),p(s,1,-1)],[s,0,0]);
         face([p(-1,s,-1),p(1,s,-1),p(1,s,1),p(-1,s,1)],[0,s*cos(angle),s*sin(angle)]);
         face([p(-1,-1,s),p(-1,1,s),p(1,1,s),p(1,-1,s)],[0,-s*sin(angle),s*cos(angle)]);
       }
     },
-    tube(m,path,...args) { b.tube(m,path.map(hinge),...args); }
+    tube(m,path,...args) { moving(m,()=>b.tube(m,path.map(hinge),...args)); }
   };
   b.box(WOOD,0,.099,0,1.064,.121,.653);
   lid.box(RED,0,.073,-.328,1.061,.146,.653);
@@ -278,8 +284,8 @@ function chest(b,open) {
     const side = Math.sign(y);
     for (let i=0;i<64;i++) {
       const a = i*tau/64, c = (i+1)*tau/64;
-      b.quad(GOLD,petal(a,-.009),petal(a,.009),petal(c,.009),petal(c,-.009),
-        [0,side*cos(angle),side*sin(angle)]);
+      moving(GOLD,()=>b.quad(GOLD,petal(a,-.009),petal(a,.009),petal(c,.009),petal(c,-.009),
+        [0,side*cos(angle),side*sin(angle)]));
     }
     lid.box(JADE,0,y,-.328,.084,.027,.084);
   }
@@ -288,10 +294,11 @@ function chest(b,open) {
   }
   lid.box(GOLD,0,.084,-.666,.121,.151,.027);
   if (!open) {
-    b.box(GOLD,0,.472,-.365,.085,.178,.029);
+    moving(GOLD,()=>b.box(GOLD,0,.472,-.365,.085,.178,.029));
     b.box(DARK,0,.343,-.394,.014,.053,.008);
     return;
   }
+  const starts = b.parts.map(p=>p.positions.length/3);
   b.box(RED,0,.434,0,.94,.082,.538);
   // 元宝以两端上翘的椭圆舟身托起中央金锭。
   for (let j=0;j<3;j++) for (let i=0;i<4;i++) {
@@ -306,6 +313,7 @@ function chest(b,open) {
     oval(b,LIGHT,.182+.223*sin(t*PI),.598+.051*cos(t*2*PI),.194-t*.448,.021,.021,.021,6);
   }
   ring(b,JADE,-.173,.622,.069,.082,.021,16);
+  b.parts.forEach((p,m)=>record("loot",m,starts[m],p.positions.length/3));
 }
 
 /** 室内陈设共用离线阴影与图集，调色名按各预设实际使用的色位登记。 */

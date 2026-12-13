@@ -779,28 +779,7 @@ export function buildMountainPine(placement) {
   return new Float32Array(out);
 }
 
-function addFallingPetals(vertex, { width, depth, height, baseY }) {
-  const edge = [0.93, 0.73, 0.74], fold = [0.78, 0.51, 0.55];
-  const outline = [[0.47, 0], [0.05, 0.46], [0.24, 0.95], [0.52, 0.85], [0.78, 1], [1, 0.51]];
-  const origins = [
-    [-0.30, 0.69, 0.02], [-0.19, 0.60, 0.27], [-0.12, 0.81, -0.20],
-    [0.03, 0.68, 0.34], [0.21, 0.66, 0.16], [0.29, 0.76, -0.17], [0.38, 0.62, 0.01]
-  ];
-  for (const [index, [x, y, z]] of origins.entries()) {
-    const point = [x * width, z * depth];
-    const seed = ((index * 29 + 11) % 97) / 97;
-    const fall = 9 + Math.max(0, height * y - 0.045);
-    // 同一枚花瓣共用落点与种子，UV 记录旋转前的局部轮廓。
-    for (const [side, tip] of outline.entries()) {
-      const color = side < 3 ? edge : fold;
-      for (const uv of [[0.49, 0.49], tip, outline[(side + 1) % outline.length]]) {
-        vertex(point, baseY + y * height, color, uv, fall, seed);
-      }
-    }
-  }
-}
-
-/** 生成樱花树的枝干与交叠的带叶花枝，并输出少量由场景时间驱动的花瓣。 */
+/** 生成静态枝干与花枝，落瓣由图块环境特效统一绘制。 */
 export function buildCherryBlossomTree(placement) {
   const { appearance, width, depth, height } = placement;
   if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
@@ -831,7 +810,6 @@ export function buildCherryBlossomTree(placement) {
     wood([[...trunk[fork].slice(0, 3), diameter], [...elbow, diameter * 0.64], [...tip, 0.003]], 7, i);
     addBranchFoliage(vertex, placement, elbow, tip, length, spread, blossom, i, false);
   }
-  addFallingPetals(vertex, placement);
   return new Float32Array(out);
 }
 

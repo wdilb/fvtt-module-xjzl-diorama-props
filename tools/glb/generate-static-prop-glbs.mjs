@@ -6,6 +6,10 @@ import { buildGateAtlas, createAtlasMesh } from "./generate-chinese-gate-glbs.mj
 import { encodePropPng, renderPropPreview } from "./prop-asset-preview.mjs";
 import { BUILTIN_PRESETS } from "../../scripts/props/prop-browser.mjs";
 import { bakeOcclusion } from "./prop-occlusion.mjs";
+import { waterwheel } from "./waterwheel.mjs";
+import { wildPlants } from "./wild-plants.mjs";
+import { daisies } from "./daisies.mjs";
+import { camphor, sakura } from "./sakura.mjs";
 import { interiors } from "./interior-meshes.mjs";
 import { townProps } from "./town-prop-meshes.mjs";
 import { sceneProps } from "./scene-prop-meshes.mjs";
@@ -408,7 +412,7 @@ function splitAtlas(parts, atlas, names) {
 }
 
 const assets = [
-  ...sceneProps, ...townProps, ...interiors,
+  ...sceneProps, ...townProps, ...interiors, ...wildPlants, camphor, daisies, sakura, waterwheel,
   { id: "garden-pavilion", build: pavilion, atlas: buildGateAtlas,
     names: ["朱漆梁柱", "深色木梁", "青灰筒瓦", "青石台基", "灰泥", "碧绿木栏", "铜顶饰", "金线彩绘"] },
   { id: "banquet-table", build: banquet, color: banquetColor, eyeDirection: [0.36, 0.84, -1],
@@ -419,7 +423,10 @@ const assets = [
 
 /** 依据预设尺寸导出底面 Y=0 的模型与对应预览；所有输出可从网格重建。 */
 async function generateStaticProps() {
-  for (const spec of process.argv.includes("--interiors") ? interiors : assets) {
+  const selected = process.argv.includes("--wild-plants") ? wildPlants :
+    process.argv.includes("--plants") ? [...wildPlants, camphor, daisies] : process.argv.includes("--interiors") ? interiors :
+    process.argv.includes("--waterwheel") ? [waterwheel] : process.argv.includes("--sakura") ? [sakura] : assets;
+  for (const spec of selected) {
     const { name, glbAsset: { dimensions } } = BUILTIN_PRESETS.find(({ id }) => id === spec.id);
     const { width, depth, height } = dimensions;
     const mesh = createAtlasMesh();
@@ -442,8 +449,11 @@ async function generateStaticProps() {
       }
     }
     if (spec.occlusion) bakeOcclusion(parts, Math.hypot(width, height, depth));
-    const glb = await encodeGlbAsset({ assetName: name, generator: "xjzl-diorama-props generate-static-prop-glbs.mjs",
-      ...splitAtlas(parts, atlas, spec.names) });
+    const asset = splitAtlas(parts, atlas, spec.names);
+    if (spec.mask) {
+      asset.materials.find(m => m.name === spec.mask).alphaMode = "MASK";
+    }
+    const glb = await encodeGlbAsset({ assetName: name, generator: "xjzl-diorama-props generate-static-prop-glbs.mjs", ...asset });
     const pixelsPerGrid = Math.ceil((spec.occlusion ? 512 : 640) / Math.min(width, depth) / 100) * 100;
     await writeFile(new URL(`${spec.id}.glb`, PRESETS), glb);
     await writeFile(new URL(`${spec.id}-top-view.png`, PRESETS), renderPropPreview(parts, atlas,
