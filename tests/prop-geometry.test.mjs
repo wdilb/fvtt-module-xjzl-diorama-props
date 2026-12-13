@@ -35,8 +35,6 @@ function makePlacement(shape, { width = 1, depth = 1, height = 1 } = {}) {
       footprintScale: ({
         "stone-coffin": 1.8,
         "sealed-jar": 0.72,
-        "wooden-square-table": 0.92,
-        "wooden-stool": 0.92,
         "bamboo-planter": 0.9,
         "stone-well": 0.92,
         "wooden-training-dummy": 0.9
@@ -96,10 +94,8 @@ test("不同 Tile 占地按模型宽深比例适配，石棺单格预览不压�
   assert.ok(Math.abs(stretchedCoffin.width / stretchedCoffin.depth - 2.4) < 1e-9);
 });
 
-test("第二批五种几何有真实高度、可映射顶侧材质，盆栽叶面使用独立颜色层", () => {
+test("盆栽、石井和木人桩有真实高度、可映射顶侧材质，盆栽叶面使用独立颜色层", () => {
   const cases = [
-    ["wooden-square-table", { width: 2, depth: 2, height: 0.78 }],
-    ["wooden-stool", { width: 1, depth: 1, height: 0.48 }],
     ["bamboo-planter", { width: 1, depth: 1, height: 0.88 }],
     ["stone-well", { width: 2, depth: 2, height: 0.56 }],
     ["wooden-training-dummy", { width: 1, depth: 1, height: 1.15 }]
@@ -118,9 +114,6 @@ test("第二批五种几何有真实高度、可映射顶侧材质，盆栽叶�
   const planterMesh = buildPropGeometry(makePlacement("bamboo-planter", { height: 0.88 }));
   const surfaces = new Set(Array.from({ length: planterMesh.length / 11 }, (_, index) => planterMesh[index * 11 + 9]));
   assert.deepEqual(surfaces, new Set([0, 1, 2]));
-  const stool = fitPlacementToModel(makePlacement("wooden-stool", { width: 1, depth: 1, height: 0.48 }));
-  assert.ok(Math.abs(stool.width / stool.depth - 1) < 1e-9);
-  assert.ok(stool.width > 0.9 && stool.depth > 0.9);
 });
 
 test("盆栽花瓣使用独立颜色且留在预设高度内", () => {
@@ -132,8 +125,8 @@ test("盆栽花瓣使用独立颜色且留在预设高度内", () => {
   assert.ok(meshBounds(planterMesh).height <= planter.height + 0.025);
 });
 
-test("长家具保持预设宽深比，新增盆栽和石灯笼输出实体及预期颜色层", () => {
-  const additions = new Set(["wooden-long-table", "wooden-long-bench", "grass-planter", "flower-planter", "stone-lantern"]);
+test("盆栽和石灯笼输出实体及预期颜色层", () => {
+  const additions = new Set(["grass-planter", "flower-planter", "stone-lantern"]);
   for (const { id, footprint, appearance } of BUILTIN_PRESETS.filter((preset) => additions.has(preset.id))) {
     const placement = {
       ...makePlacement(appearance.shape, { ...footprint, height: appearance.height }),
@@ -144,15 +137,11 @@ test("长家具保持预设宽深比，新增盆栽和石灯笼输出实体及�
     assertValidMesh(mesh);
     const bounds = meshBounds(mesh);
     assert.ok(bounds.height > appearance.height * 0.82 && bounds.height <= appearance.height + 1e-5, id);
-    if (id.startsWith("wooden-")) {
-      assert.ok(bounds.width / bounds.depth >= appearance.modelAspectRatio - 1e-5, id);
-    } else {
-      assert.ok(mesh.length < 1000 * 33, id);
-      const warmDetailFloor = placement.baseY + appearance.height * (id === "stone-lantern" ? 0.54 : 0.76);
-      const hasWarmDetail = mesh.some((red, i) => i % 11 === 3 && mesh[i + 6] === 2
-        && mesh[i - 2] > warmDetailFloor && red > 0.78 && mesh[i + 2] > 0.33 && mesh[i + 2] < 0.65);
-      assert.equal(hasWarmDetail, id !== "grass-planter", id);
-    }
+    assert.ok(mesh.length < 1000 * 33, id);
+    const warmDetailFloor = placement.baseY + appearance.height * (id === "stone-lantern" ? 0.54 : 0.76);
+    const hasWarmDetail = mesh.some((red, i) => i % 11 === 3 && mesh[i + 6] === 2
+      && mesh[i - 2] > warmDetailFloor && red > 0.78 && mesh[i + 2] > 0.33 && mesh[i + 2] < 0.65);
+    assert.equal(hasWarmDetail, id !== "grass-planter", id);
   }
 });
 

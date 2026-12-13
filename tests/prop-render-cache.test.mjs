@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { installDioramaAdapter, placementVisibleForPicking } from "../scripts/props/diorama-adapter.mjs";
-import { MODULE_ID, RUTZ_MODULE_ID, TAVERN_WOOD_SIDE_TEXTURE, TAVERN_WOOD_TOP_TEXTURE } from "../scripts/props/props-data.mjs";
+import { MODULE_ID, RUTZ_MODULE_ID, IRONBOUND_CRATE_SIDE_TEXTURE } from "../scripts/props/props-data.mjs";
 
-function tile(id, x, topTexture = TAVERN_WOOD_TOP_TEXTURE) {
+function tile(id, x, topTexture = `modules/${MODULE_ID}/resource/materials/ironbound-crate-top.png`) {
   return {
     id,
     documentName: "Tile",
@@ -18,11 +18,11 @@ function tile(id, x, topTexture = TAVERN_WOOD_TOP_TEXTURE) {
       [MODULE_ID]: {
         version: 1,
         enabled: true,
-        shape: "wooden-square-table",
+        shape: "beveled-box",
         height: 0.78,
         footprintScale: 0.92,
         topTexture,
-        sideTexture: TAVERN_WOOD_SIDE_TEXTURE
+        sideTexture: IRONBOUND_CRATE_SIDE_TEXTURE
       }
     }
   };
@@ -46,9 +46,9 @@ function squareMark(cx, cz) {
 }
 
 test("静态材质只上传脏批次，房屋拾取复用当前变换的网格", () => {
-  const first = tile("table-1", 200);
-  const sameMaterial = tile("table-2", 450);
-  const otherMaterial = tile("table-3", 700, "modules/test/alternate-top.png");
+  const first = tile("crate-1", 200);
+  const sameMaterial = tile("crate-2", 450);
+  const otherMaterial = tile("crate-3", 700, "modules/test/alternate-top.png");
   const tiles = [first, sameMaterial, otherMaterial];
   tiles.get = (id) => tiles.find((entry) => entry.id === id);
   const scene = {
@@ -145,7 +145,7 @@ test("静态材质只上传脏批次，房屋拾取复用当前变换的网格",
     first.x += 100;
     renderer._light();
     renderBothPasses();
-    assert.equal(staticUploads().length, 3, "修改一件桌子只上传它所属的材质批次一次");
+    assert.equal(staticUploads().length, 3, "修改一个木箱只上传它所属的材质批次一次");
 
     controlled.push({ document: first });
     let mark = squareMark(4, 3);

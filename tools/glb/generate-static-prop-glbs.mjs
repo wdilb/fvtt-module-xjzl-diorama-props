@@ -10,6 +10,7 @@ import { waterwheel } from "./waterwheel.mjs";
 import { wildPlants } from "./wild-plants.mjs";
 import { daisies } from "./daisies.mjs";
 import { camphor, sakura } from "./sakura.mjs";
+import { furniture } from "./furniture-meshes.mjs";
 import { interiors } from "./interior-meshes.mjs";
 import { townProps } from "./town-prop-meshes.mjs";
 import { sceneProps } from "./scene-prop-meshes.mjs";
@@ -412,7 +413,7 @@ function splitAtlas(parts, atlas, names) {
 }
 
 const assets = [
-  ...sceneProps, ...townProps, ...interiors, ...wildPlants, camphor, daisies, sakura, waterwheel,
+  ...sceneProps, ...townProps, ...furniture, ...interiors, ...wildPlants, camphor, daisies, sakura, waterwheel,
   { id: "garden-pavilion", build: pavilion, atlas: buildGateAtlas,
     names: ["朱漆梁柱", "深色木梁", "青灰筒瓦", "青石台基", "灰泥", "碧绿木栏", "铜顶饰", "金线彩绘"] },
   { id: "banquet-table", build: banquet, color: banquetColor, eyeDirection: [0.36, 0.84, -1],
@@ -421,11 +422,15 @@ const assets = [
     names: ["旧骨", "头骨"] }
 ];
 
-/** 依据预设尺寸导出底面 Y=0 的模型与对应预览；所有输出可从网格重建。 */
-async function generateStaticProps() {
-  const selected = process.argv.includes("--wild-plants") ? wildPlants :
+function selectedAssets() {
+  return process.argv.includes("--furniture") ? furniture :
+    process.argv.includes("--wild-plants") ? wildPlants :
     process.argv.includes("--plants") ? [...wildPlants, camphor, daisies] : process.argv.includes("--interiors") ? interiors :
     process.argv.includes("--waterwheel") ? [waterwheel] : process.argv.includes("--sakura") ? [sakura] : assets;
+}
+
+/** 依据预设尺寸导出底面 Y=0 的模型与预览，默认按命令行分组。 */
+export async function generateStaticProps(selected = selectedAssets()) {
   for (const spec of selected) {
     const { name, glbAsset: { dimensions } } = BUILTIN_PRESETS.find(({ id }) => id === spec.id);
     const { width, depth, height } = dimensions;

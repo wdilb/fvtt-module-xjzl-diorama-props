@@ -13,9 +13,6 @@ import {
   MOUNTAIN_PINE_TOP_TEXTURE,
   MODULE_ID,
   RUTZ_MODULE_ID,
-  TAVERN_BENCH_TOP_TEXTURE,
-  TAVERN_WOOD_SIDE_TEXTURE,
-  TAVERN_WOOD_TOP_TEXTURE,
   checkRutzCompatibility,
   disableTile,
   enableTile,
@@ -102,6 +99,12 @@ const STATIC_PROP_PRESETS = [
   { id: "timber-stairs", name: "回纹木楼梯", width: 3, depth: 1.5, height: 2.15 },
   { id: "iron-cage", name: "包铁囚笼", width: 1.6, depth: 1.4, height: 1.7 },
   { id: "silk-bed", name: "锦帐床榻", width: 2, depth: 1.3, height: 1.55 },
+  { id: "wooden-square-table", name: "如意八仙桌", width: 1.46, depth: 1.46, height: 0.82 },
+  { id: "wooden-long-table", name: "回纹长桌", width: 2.24, depth: 1.12, height: 0.82 },
+  { id: "wooden-stool", name: "藤心方凳", width: 0.54, depth: 0.54, height: 0.48 },
+  { id: "wooden-long-bench", name: "榆木长凳", width: 1.68, depth: 0.46, height: 0.48 },
+  { id: "rush-cushion", name: "莲纹蒲团", width: 0.76, depth: 0.76, height: 0.16 },
+  { id: "bronze-censer", name: "双耳铜香炉", width: 0.68, depth: 0.49, height: 0.62 },
   { id: "tavern-table", name: "客栈酒桌", width: 2.4, depth: 2.2, height: 1.22 },
   { id: "tea-court", name: "听雨茶座", width: 2.6, depth: 2.6, height: 1.14 },
   { id: "drum-stool", name: "锦面鼓凳", width: 0.54, depth: 0.54, height: 0.48 },
@@ -186,42 +189,6 @@ const BASE_PRESETS = Object.freeze([
       sideColor: "#646b60",
       topTexture: CARVED_COFFIN_TOP_TEXTURE,
       sideTexture: "modules/xjzl-diorama-props/resource/materials/carved-stone-coffin-side.png"
-    })
-  }),
-  Object.freeze({
-    id: "wooden-square-table",
-    name: "木方桌",
-    topView: "modules/xjzl-diorama-props/resource/presets/wooden-square-table-top-view.png",
-    footprint: Object.freeze({ width: 2, depth: 2 }),
-    appearance: Object.freeze({
-      ...DEFAULT_APPEARANCE,
-      shape: "wooden-square-table",
-      modelAspectRatio: 1,
-      footprintScale: 0.92,
-      height: 0.78,
-      bevel: 0.04,
-      topColor: "#9d805e",
-      sideColor: "#6b503d",
-      topTexture: TAVERN_WOOD_TOP_TEXTURE,
-      sideTexture: TAVERN_WOOD_SIDE_TEXTURE
-    })
-  }),
-  Object.freeze({
-    id: "wooden-stool",
-    name: "木方凳",
-    topView: "modules/xjzl-diorama-props/resource/presets/wooden-stool-top-view.png",
-    footprint: Object.freeze({ width: 1, depth: 1 }),
-    appearance: Object.freeze({
-      ...DEFAULT_APPEARANCE,
-      shape: "wooden-stool",
-      modelAspectRatio: 1,
-      footprintScale: 0.92,
-      height: 0.48,
-      bevel: 0.025,
-      topColor: "#9d805e",
-      sideColor: "#6b503d",
-      topTexture: TAVERN_BENCH_TOP_TEXTURE,
-      sideTexture: TAVERN_WOOD_SIDE_TEXTURE
     })
   }),
   Object.freeze({
@@ -378,8 +345,6 @@ function presetVariant(baseId, id, name, appearance, footprint = { width: 1, dep
 
 export const BUILTIN_PRESETS = Object.freeze([
   ...BASE_PRESETS,
-  presetVariant("wooden-square-table", "wooden-long-table", "木长桌", { modelAspectRatio: 2 }, { width: 3, depth: 2 }),
-  presetVariant("wooden-stool", "wooden-long-bench", "木长凳", { modelAspectRatio: 2.4 }, { width: 2, depth: 1 }),
   presetVariant("bamboo-planter", "grass-planter", "青瓷兰草盆栽", { shape: "grass-planter", height: 0.71 }),
   presetVariant("bamboo-planter", "flower-planter", "青瓷花卉盆栽", { shape: "flower-planter", height: 0.81 }),
   presetVariant("stone-well", "stone-lantern", "青石灯笼", {
@@ -403,7 +368,7 @@ export const BUILTIN_PRESETS = Object.freeze([
 export const BUILTIN_GROUPS = [
   { id: "buildings", name: "建筑", presets: [...HOUSE_PRESETS, ...GATE_PRESETS].map(({ id }) => id).concat("garden-pavilion", "riverside-inn", "moon-bridge",
     "city-gate", "mountain-gate", "herb-shop", "smithy", "escort-hall", "timber-stairs") },
-  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "banquet-table", "landscape-screen", "weapon-rack", "silk-bed",
+  { id: "furniture", name: "家具", presets: ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "rush-cushion", "bronze-censer", "banquet-table", "landscape-screen", "weapon-rack", "silk-bed",
     "tavern-table", "tea-court", "drum-stool", "shop-counter", "scroll-shelf"] },
   { id: "transport", name: "舟车", presets: ["awning-boat", "canopy-carriage", "waterwheel"] },
   { id: "planters", name: "花草盆栽", presets: ["meadow-grass", "foxtail", "fern", "poppies", "lavender", "daisies", "bamboo-planter", "grass-planter", "flower-planter"] },
@@ -472,7 +437,6 @@ function currentTileDocuments() {
 function previewTileName(tile) {
   const name = tile?.name;
   if (!name || !readAppearance(tile)) return name;
-  if (name === "木凳（单格）") return "木方凳";
   const shortName = name.replace(/（(?:阶段三样品|第一批|第二批|阶段四首批)）$/, "");
   return BASE_PRESETS.some((preset) => preset.name === shortName) ? shortName : name;
 }
@@ -959,10 +923,6 @@ function appClass() {
         previewHouse: house?.modelPreview ?? "",
         isSealedJar: appearance.shape === "sealed-jar",
         isStoneCoffin: appearance.shape === "stone-coffin",
-        isWoodenSquareTable: appearance.shape === "wooden-square-table",
-        isWoodenStool: appearance.shape === "wooden-stool",
-        hasLongSeat: appearance.shape === "wooden-stool" && appearance.modelAspectRatio > 1.5,
-        hasLongTable: appearance.shape === "wooden-square-table" && appearance.modelAspectRatio > 1.5,
         isBambooPlanter: appearance.shape === "bamboo-planter",
         isPlanter: ["bamboo-planter", "grass-planter", "flower-planter"].includes(appearance.shape),
         isFlowerPlanter: appearance.shape === "flower-planter",
@@ -977,8 +937,6 @@ function appClass() {
         previewShapeLabel: ({
           "sealed-jar": "陶坛三维形状示意",
           "stone-coffin": "石棺三维形状示意",
-          "wooden-square-table": appearance.modelAspectRatio > 1.5 ? "木长桌三维形状示意" : "木方桌三维形状示意",
-          "wooden-stool": appearance.modelAspectRatio > 1.5 ? "木长凳三维形状示意" : "木方凳三维形状示意",
           "bamboo-planter": "竹盆栽三维形状示意",
           "grass-planter": "兰草盆栽三维形状示意",
           "flower-planter": "花卉盆栽三维形状示意",

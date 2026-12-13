@@ -668,14 +668,13 @@ test("移动或隐藏道具会刷新原生投影，适配器销毁时恢复原�
   });
 });
 
-test("叠放选择最近的真实桌面或 GLB 表面，侧壁与地形遮挡时拒绝穿透", () => {
+test("叠放选择最近的真实箱顶或 GLB 表面，侧壁与地形遮挡时拒绝穿透", () => {
   const { globals, tile, renderer, view } = makePlacementContext();
-  tile.flags[MODULE_ID].shape = "wooden-square-table";
+  tile.flags[MODULE_ID].shape = "beveled-box";
   Object.assign(view, { renderer, _xy: () => [10,20] });
   const preset = { glbAsset:{ dimensions:{width:1.5,depth:1.2} } };
   withGlobals(globals, () => {
-    const [table] = collectPlacements(renderer,view);
-    const { x,z } = table;
+    const [{ x,z }] = collectPlacements(renderer,view);
     renderer._ray = () => ({o:[x,6,z],d:[0,-1,0]});
     renderer.groundAt = (cx,cz,r) => {
       assert.deepEqual([cx,cz,r],[x,z,1.2]);
@@ -732,7 +731,7 @@ test("原生墙只遮挡后方模型，转向与降墙后按实际交点判断",
   renderer._ray=()=>({o:[0,4,2],d:[1,-1,0]});
   renderer.pick=(_x,_y,opts)=>opts.walls ? {type:"wall",id:wall.id} : null;
   renderer.pickModel=()=>({id:"smithy",x:1.5,y:2.5,z:2,up:1});
-  tile.flags[MODULE_ID].shape="wooden-square-table";
+  tile.flags[MODULE_ID].shape="beveled-box";
   withGlobals(globals,()=>{
     assert.equal(pickPlacementHit(view,{}),null);
     wall.ax=3;

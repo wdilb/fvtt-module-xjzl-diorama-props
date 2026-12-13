@@ -44,7 +44,7 @@ test("立体道具关闭和最小化时，Foundry 的行内尺寸应能覆盖窗
 });
 
 test("内置预设使用完整的原创图片，原有道具沿用默认尺寸和外观", () => {
-  assert.equal(BUILTIN_PRESETS.length, 65);
+  assert.equal(BUILTIN_PRESETS.length, 67);
   assert.equal(new Set(BUILTIN_PRESETS.map((preset) => preset.id)).size, BUILTIN_PRESETS.length);
   assert.ok(BUILTIN_PRESETS.every((preset) => !/[()（）]/.test(preset.name)));
   assert.equal(DEFAULT_APPEARANCE.height, 1);
@@ -73,28 +73,26 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
   assert.match(BUILTIN_PRESETS[2].topView, /carved-stone-coffin-top-view\.png$/);
   assert.match(BUILTIN_PRESETS[2].appearance.topTexture, /carved-stone-coffin-top\.png$/);
   assert.match(BUILTIN_PRESETS[2].appearance.sideTexture, /carved-stone-coffin-side\.png$/);
-  assert.equal(BUILTIN_PRESETS[3].appearance.shape, "wooden-square-table");
-  assert.deepEqual(BUILTIN_PRESETS[3].footprint, { width: 2, depth: 2 });
-  assert.equal(BUILTIN_PRESETS[3].appearance.height, 0.78);
-  assert.equal(BUILTIN_PRESETS[3].glbAsset, undefined, "木方桌继续只作为程序化摆放预设");
-  assert.equal(BUILTIN_PRESETS[4].appearance.shape, "wooden-stool");
-  assert.equal(BUILTIN_PRESETS[4].appearance.modelAspectRatio, 1);
-  assert.equal(BUILTIN_PRESETS[4].appearance.footprintScale, 0.92);
-  assert.deepEqual(BUILTIN_PRESETS[4].footprint, { width: 1, depth: 1 });
-  assert.equal(BUILTIN_PRESETS[5].appearance.shape, "bamboo-planter");
-  assert.equal(BUILTIN_PRESETS[5].appearance.height, 0.88);
-  assert.equal(BUILTIN_PRESETS[6].appearance.shape, "stone-well");
-  assert.deepEqual(BUILTIN_PRESETS[6].footprint, { width: 2, depth: 2 });
-  assert.equal(BUILTIN_PRESETS[7].appearance.shape, "wooden-training-dummy");
-  assert.equal(BUILTIN_PRESETS[7].appearance.height, 1.15);
-  assert.equal(BUILTIN_PRESETS[8].appearance.shape, "mountain-pine");
-  assert.equal(BUILTIN_PRESETS[9].appearance.shape, "mountain-boulder");
-  assert.deepEqual(BUILTIN_PRESETS[9].footprint, { width: 2, depth: 1 });
-  assert.deepEqual(BUILTIN_PRESETS.slice(10, 13).map(({ id }) => id),
+  for (const id of ["wooden-square-table", "wooden-long-table", "wooden-stool", "wooden-long-bench", "rush-cushion", "bronze-censer"]) {
+    const preset = BUILTIN_PRESETS.find(entry => entry.id === id);
+    assert.ok(preset.glbAsset.src.endsWith(id + ".glb"));
+    assert.equal(preset.catalogImage, preset.modelPreview);
+    assert.equal(preset.preserveProgrammaticDraft, true);
+  }
+  assert.equal(BUILTIN_PRESETS[3].appearance.shape, "bamboo-planter");
+  assert.equal(BUILTIN_PRESETS[3].appearance.height, 0.88);
+  assert.equal(BUILTIN_PRESETS[4].appearance.shape, "stone-well");
+  assert.deepEqual(BUILTIN_PRESETS[4].footprint, { width: 2, depth: 2 });
+  assert.equal(BUILTIN_PRESETS[5].appearance.shape, "wooden-training-dummy");
+  assert.equal(BUILTIN_PRESETS[5].appearance.height, 1.15);
+  assert.equal(BUILTIN_PRESETS[6].appearance.shape, "mountain-pine");
+  assert.equal(BUILTIN_PRESETS[7].appearance.shape, "mountain-boulder");
+  assert.deepEqual(BUILTIN_PRESETS[7].footprint, { width: 2, depth: 1 });
+  assert.deepEqual(BUILTIN_PRESETS.slice(8, 11).map(({ id }) => id),
     ["cherry-blossom-tree", "weeping-willow", "weathered-rock-cluster"]);
 
-  assert.equal(BUILTIN_PRESETS[10].name, "樱花树2");
-  assert.equal(BUILTIN_PRESETS[10].appearance.shape, "cherry-blossom-tree");
+  assert.equal(BUILTIN_PRESETS[8].name, "樱花树2");
+  assert.equal(BUILTIN_PRESETS[8].appearance.shape, "cherry-blossom-tree");
   assert.equal(BUILTIN_PRESETS.filter(p => p.name.includes("樱")).filter(p => !p.effect).length, 2);
   assert.match(BUILTIN_PRESETS.find(p => p.id === "sakura").glbAsset.src, /sakura\.glb$/);
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -113,16 +111,13 @@ test("内置预设使用完整的原创图片，原有道具沿用默认尺寸�
     ["../resource/presets/bamboo-planter-top-view.png", true],
     ["../resource/presets/stone-well-top-view.png", true],
     ["../resource/presets/wooden-training-dummy-top-view.png", true],
-    ["../resource/materials/tavern-wood-top.png", false],
-    ["../resource/materials/tavern-bench-top.png", false],
-    ["../resource/materials/tavern-wood-side.png", false],
     ["../resource/materials/terracotta-soil-top.png", false],
     ["../resource/materials/terracotta-pot-side.png", false],
     ["../resource/materials/old-well-stone-top.png", false],
     ["../resource/materials/old-well-stone-side.png", false],
     ["../resource/materials/training-wood-top.png", false],
     ["../resource/materials/training-wood-side.png", false],
-    ...BUILTIN_PRESETS.slice(8).filter(({ appearance }) => !isHouseShape(appearance.shape)).flatMap(({ topView, appearance }) => {
+    ...BUILTIN_PRESETS.slice(6).filter(({ appearance }) => !isHouseShape(appearance.shape)).flatMap(({ topView, appearance }) => {
       const paths = [[topView, true]];
       if (appearance !== DEFAULT_APPEARANCE) {
         paths.push([appearance.topTexture, false], [appearance.sideTexture, false]);
@@ -217,14 +212,14 @@ test("通过 GLB 预设摆放原生模型 Tile，程序化预设仍写入原有�
     assert.equal(data.elevation, level.elevation.bottom);
   }
 
-  const table = BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table");
+  const well = BUILTIN_PRESETS.find(({ id }) => id === "stone-well");
   const procedural = buildPresetTileCreateData({
-    preset: table, appearance: table.appearance, center: { x: 300, y: 200 }, gridSize: 100,
+    preset: well, appearance: well.appearance, center: { x: 300, y: 200 }, gridSize: 100,
     bounds: { width: 2, height: 2 }, level: null, scene: { levels: { size: 1 } }
   });
   assert.equal(procedural.width, 200);
   assert.equal(procedural.height, 200);
-  assert.equal(procedural.flags[MODULE_ID].shape, "wooden-square-table");
+  assert.equal(procedural.flags[MODULE_ID].shape, "stone-well");
   assert.equal(procedural.flags[RUTZ_MODULE_ID].tileMode, MANAGED_RUTZ_TILE_MODE);
 });
 
@@ -232,7 +227,7 @@ test("Rutz 3.0 渲染程序化道具 TileConfig 时不写入旧文档", async ()
   const hookMap = new Map();
   let tileWrites = 0;
   const scheduledFrames = [];
-  const oldAppearance = { version: 1, enabled: true, shape: "wooden-square-table", height: 0.78 };
+  const oldAppearance = { version: 1, enabled: true, shape: "beveled-box", height: 0.78 };
   const tile = {
     documentName: "Tile",
     id: "old-prop",
@@ -870,9 +865,9 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(app.draft.shape, draftShapeBeforeGroup);
     app.choosePreset("builtin:wooden-long-table");
     const table = await app._prepareContext({});
-    assert.equal(table.placementFootprint, "3 × 2 格");
-    assert.equal(table.appearance.modelAspectRatio, 2);
-    assert.ok(table.hasLongTable);
+    assert.equal(table.placementFootprint, "原生 GLB · 实体 2.24 × 1.12 格");
+    assert.equal(table.isNativeModelPreset, true);
+    assert.equal(table.previewName, "回纹长桌");
     app.choosePreset("builtin:sealed-wine-jar");
     const jar = await app._prepareContext({});
     assert.equal(jar.appearance.shape, "sealed-jar");
@@ -1022,10 +1017,10 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       controls.enabled.checked = true;
       app.enabled = true;
     }
-    app.choosePreset("builtin:wooden-square-table");
-    const tableAppearance = BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table").appearance;
+    app.choosePreset("builtin:stone-well");
+    const wellAppearance = BUILTIN_PRESETS.find(({ id }) => id === "stone-well").appearance;
     for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
-      if (controls[field]) controls[field].value = String(tableAppearance[field]);
+      if (controls[field]) controls[field].value = String(wellAppearance[field]);
     }
     controls.enabled.checked = false;
     app.choosePreset("builtin:tavern-table");
@@ -1033,8 +1028,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     app.returnToProgrammaticDraft();
     assert.equal((await app._prepareContext({})).enabled, false);
 
-    app.choosePreset("builtin:wooden-square-table");
-    app.draft = { ...BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table").appearance, height: 1.75 };
+    app.choosePreset("builtin:stone-well");
+    app.draft = { ...BUILTIN_PRESETS.find(({ id }) => id === "stone-well").appearance, height: 1.75 };
     controls.enabled.checked = false;
     for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
       if (controls[field]) controls[field].value = String(app.draft[field]);
@@ -1043,7 +1038,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal((await app._prepareContext({})).canReturnToProgrammaticDraft, true);
     app.returnToProgrammaticDraft();
     const returnedDraft = await app._prepareContext({});
-    assert.equal(app.selectedPresetKey, "builtin:wooden-square-table");
+    assert.equal(app.selectedPresetKey, "builtin:stone-well");
     assert.equal(returnedDraft.appearance.height, 1.75);
     assert.equal(returnedDraft.enabled, false, "返回草稿应恢复关闭的程序化外观开关");
     app.choosePreset("builtin:tea-court");
@@ -1106,8 +1101,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     };
     foundry.utils = { randomID: () => "saved-draft" };
     app.refreshTargets(view, []);
-    app.choosePreset("builtin:wooden-square-table");
-    const saveAppearance = BUILTIN_PRESETS.find(({ id }) => id === "wooden-square-table").appearance;
+    app.choosePreset("builtin:stone-well");
+    const saveAppearance = BUILTIN_PRESETS.find(({ id }) => id === "stone-well").appearance;
     for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
       if (controls[field]) controls[field].value = String(field === "height" ? 1.75 : saveAppearance[field]);
     }
@@ -1123,7 +1118,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     app.returnToProgrammaticDraft();
     assert.equal(app.draft.height, 0.78);
 
-    app.choosePreset("builtin:wooden-square-table");
+    app.choosePreset("builtin:stone-well");
     for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
       if (controls[field]) controls[field].value = String(field === "height" ? 1.6 : saveAppearance[field]);
     }
@@ -1161,7 +1156,7 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(native.canApply, false);
     assert.match(native.previewModel, /treasure-hoard-model\.png$/);
     app.refreshTargets(view, []);
-    app.choosePreset("builtin:wooden-square-table");
+    app.choosePreset("builtin:stone-well");
     assert.equal((await app._prepareContext({})).isNativeModelPreset, false);
     controls.enabled.checked = false;
     app.enabled = false;
@@ -1216,7 +1211,7 @@ function applyingButtonDisabled(button) {
 }
 
 test("模型与粒子叠放保留尺寸和图块配置，标高叠加在当前楼层上", () => {
-  for (const id of ["wooden-square-table","sealed-wine-jar","fx-smoke"]) {
+  for (const id of ["stone-well","wooden-square-table","sealed-wine-jar","fx-smoke"]) {
     const preset = BUILTIN_PRESETS.find(p => p.id === id);
     const args = {preset, appearance:preset.appearance, center:{x:200,y:300}, gridSize:100,
       bounds:defaultPlacementBounds({col:1,row:2},preset), level:{id:"L",elevation:{bottom:15}},

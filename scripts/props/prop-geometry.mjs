@@ -4,17 +4,9 @@ import {
   colorToRgb,
   HOUSE_WALL_TEXTURES,
   isHouseShape,
-  MODULE_ID,
-  TAVERN_WOOD_SIDE_TEXTURE
+  MODULE_ID
 } from "./props-data.mjs";
 
-const TABLE_LEG_OFFSET = 0.39;
-const TABLE_LEG_SIZE = 0.085;
-// 桌沿、支脚与桌裙各取图集的一块。UV 原点在左下，边界向内留出采样余量。
-const TABLE_EDGE_UV = [0.006, 0.76, 0.494, 0.97];
-const TABLE_LEG_UV = [0.01, 0.025, 0.104, 0.71];
-const TABLE_APRON_UV = [0.14, 0.43, 0.49, 0.71];
-const TABLE_FACE_SHADES = [0.9, 0.78, 0.86, 1];
 const FULL_UV = [0, 0, 1, 1];
 /** 与坡面采样共用的巨石底缘坐标，顺序必须与底环网格一致。 */
 export const MOUNTAIN_BOULDER_SUPPORT_POINTS = Object.freeze([
@@ -51,8 +43,6 @@ function addVerticalFace(vertex, lowerA, lowerB, upperB, upperA, color, surface,
 function addCuboid(vertex, {
   x = 0,
   z = 0,
-  bottomX = x,
-  bottomZ = z,
   width,
   depth,
   bottomY,
@@ -61,7 +51,6 @@ function addCuboid(vertex, {
   sideColor,
   topSurface = 0,
   sideSurface = 1,
-  rotateTopUv = false,
   sideUv = FULL_UV,
   sideShades = [0.91, 0.86, 1, 1.05]
 }) {
@@ -71,9 +60,7 @@ function addCuboid(vertex, {
     { point: [x0, z0], y: topY }, { point: [x1, z0], y: topY },
     { point: [x1, z1], y: topY }, { point: [x0, z1], y: topY }
   ];
-  const topUv = (point) => rotateTopUv
-    ? [(point[1] - z0) / depth, (point[0] - x0) / width]
-    : [(point[0] - x0) / width, (point[1] - z0) / depth];
+  const topUv = (point) => [(point[0] - x0) / width, (point[1] - z0) / depth];
   const center = { point: [x, z], y: topY };
   for (let index = 0; index < 4; index++) {
     const next = (index + 1) % 4;
@@ -81,9 +68,7 @@ function addCuboid(vertex, {
       [0.5, 0.5], topUv(corners[index].point), topUv(corners[next].point), topSurface);
   }
 
-  const bottomCorners = corners.map(({ point: [px, pz] }) => ({
-    point: [px + bottomX - x, pz + bottomZ - z], y: bottomY
-  }));
+  const bottomCorners = corners.map(({ point }) => ({ point, y: bottomY }));
   for (let index = 0; index < 4; index++) {
     const next = (index + 1) % 4;
     addVerticalFace(vertex, bottomCorners[index], bottomCorners[next], corners[next], corners[index],
@@ -185,41 +170,12 @@ function createBuilder(placement) {
   return { out, vertex: geometryWriter(placement, out) };
 }
 
-/** 组合桌面、桌裙和四条支脚，保持旧木家具的桌底留空。 */
-export function buildWoodenSquareTable(placement) {
-  const { appearance, width, depth, height, baseY } = placement;
-  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
-  const { out, vertex } = createBuilder(placement);
-  const topColor = colorToRgb(appearance.topColor), sideColor = colorToRgb(appearance.sideColor);
-  const useAtlas = appearance.sideTexture === TAVERN_WOOD_SIDE_TEXTURE;
-  const longTable = width > depth * 1.5;
-  const frameTop = baseY + height * 0.83;
-  const edgeOptions = { topColor, sideColor, sideShades: TABLE_FACE_SHADES };
-  addCuboid(vertex, { ...edgeOptions, width: width * 0.98, depth: depth * 0.98,
-    bottomY: baseY + height * 0.82, topY: baseY + height,
-    rotateTopUv: longTable || !useAtlas, sideUv: useAtlas ? TABLE_EDGE_UV : FULL_UV });
-
-  for (const xSign of [-1, 1]) for (const zSign of [-1, 1]) {
-    addCuboid(vertex, { ...edgeOptions, x: xSign * width * TABLE_LEG_OFFSET, z: zSign * depth * TABLE_LEG_OFFSET,
-      width: (longTable ? depth : width) * TABLE_LEG_SIZE, depth: depth * TABLE_LEG_SIZE, bottomY: baseY, topY: frameTop,
-      topSurface: 2, sideUv: useAtlas ? TABLE_LEG_UV : FULL_UV });
-  }
-  const apron = { ...edgeOptions, bottomY: baseY + height * 0.64, topY: frameTop, topSurface: 2,
-    sideUv: useAtlas ? TABLE_APRON_UV : FULL_UV };
-  for (const sign of [-1, 1]) {
-    addCuboid(vertex, { ...apron, z: sign * depth * TABLE_LEG_OFFSET, width: width * 0.71, depth: depth * 0.052 });
-    addCuboid(vertex, { ...apron, x: sign * width * TABLE_LEG_OFFSET, width: (longTable ? depth : width) * 0.052, depth: depth * 0.71 });
-  }
-  return new Float32Array(out);
-}
-
 const CONTACT_BOUNDS = {
   "sealed-jar": [0.32, 0.32],
   "bamboo-planter": [0.40, 0.40],
   "grass-planter": [0.40, 0.40],
   "flower-planter": [0.40, 0.40],
   "stone-lantern": [0.40, 0.40],
-  "wooden-stool": [0.46, 0.46],
   "wooden-training-dummy": [0.33, 0.33],
   "mountain-pine": [0.23, 0.22],
   "mountain-boulder": [0.52, 0.40],
@@ -227,7 +183,7 @@ const CONTACT_BOUNDS = {
   "weeping-willow": [0.21, 0.21]
 };
 
-/** 为落地道具生成接触阴影。支脚和各块岩石分别落影，浮空道具交由场景投影。 */
+/** 为落地道具生成接触阴影。各块岩石分别落影，浮空道具交由场景投影。 */
 export function buildPropContactShadow(placement, groundY) {
   if (!Number.isFinite(groundY) || Math.abs(placement.baseY - groundY) > 0.02) return null;
   const fitted = fitPlacementToModel(placement);
@@ -254,81 +210,9 @@ export function buildPropContactShadow(placement, groundY) {
     }
     return new Float32Array(out);
   }
-  const isStool = shape === "wooden-stool";
-  const hasFeet = isStool || shape === "wooden-square-table";
   const [rx, rz] = CONTACT_BOUNDS[shape] ?? [0.57, 0.55];
   addShadow(width * 0.026, depth * (shape === "mountain-pine" ? 0.10 : 0.028),
-    width * rx, depth * rz, hasFeet ? 0.24 : 0.42, 24);
-  if (hasFeet) {
-    const footX = isStool ? 0.37 : TABLE_LEG_OFFSET;
-    const footZ = isStool ? 0.37 : TABLE_LEG_OFFSET;
-    for (const xSign of [-1, 1]) for (const zSign of [-1, 1]) {
-      addShadow(width * xSign * footX, depth * zSign * footZ, width * 0.092, depth * 0.09, 0.48, 12);
-    }
-  }
-  return new Float32Array(out);
-}
-
-/** 生成木凳坐面、四条外撇凳腿与围合横撑，长凳的腿宽按短边计算。 */
-export function buildWoodenStool(placement) {
-  const { appearance, width, depth, height, baseY } = placement;
-  if (!(width > 0 && depth > 0 && height > 0)) return new Float32Array();
-  const { out, vertex } = createBuilder(placement);
-  const topColor = colorToRgb(appearance.topColor), sideColor = colorToRgb(appearance.sideColor);
-  const useAtlas = appearance.sideTexture === TAVERN_WOOD_SIDE_TEXTURE;
-  const longSeat = width > depth * 1.5;
-  const crossSection = longSeat ? depth : width;
-  const materials = { topColor, sideColor, sideShades: TABLE_FACE_SHADES };
-
-  for (const xSign of [-1, 1]) for (const zSign of [-1, 1]) {
-    addCuboid(vertex, {
-      x: xSign * width * 0.33,
-      z: zSign * depth * 0.33,
-      bottomX: xSign * width * 0.37,
-      bottomZ: zSign * depth * 0.37,
-      width: crossSection * 0.12,
-      depth: depth * 0.12,
-      bottomY: baseY,
-      topY: baseY + height * 0.8,
-      ...materials,
-      topSurface: 2,
-      sideUv: useAtlas ? TABLE_LEG_UV : FULL_UV
-    });
-  }
-
-  for (const zSign of [-1, 1]) {
-    addCuboid(vertex, {
-      z: zSign * depth * 0.33,
-      width: width * 0.67,
-      depth: depth * 0.075,
-      bottomY: baseY + height * 0.52,
-      topY: baseY + height * 0.72,
-      ...materials,
-      topSurface: 2,
-      sideUv: useAtlas ? TABLE_APRON_UV : FULL_UV
-    });
-  }
-  for (const xSign of [-1, 1]) {
-    addCuboid(vertex, {
-      x: xSign * width * 0.33,
-      width: crossSection * 0.075,
-      depth: depth * 0.67,
-      bottomY: baseY + height * 0.52,
-      topY: baseY + height * 0.72,
-      ...materials,
-      topSurface: 2,
-      sideUv: useAtlas ? TABLE_APRON_UV : FULL_UV
-    });
-  }
-
-  addCuboid(vertex, {
-    width: width * 0.94,
-    depth: depth * 0.9,
-    bottomY: baseY + height * 0.78,
-    topY: baseY + height,
-    ...materials,
-    sideUv: useAtlas ? TABLE_EDGE_UV : FULL_UV
-  });
+    width * rx, depth * rz, 0.42, 24);
   return new Float32Array(out);
 }
 
@@ -985,8 +869,6 @@ export function fitPlacementToModel(placement) {
   const scaleDefaults = {
     "stone-coffin": 1.8,
     "sealed-jar": 0.72,
-    "wooden-square-table": 0.92,
-    "wooden-stool": 0.92,
     "bamboo-planter": 0.9,
     "grass-planter": 0.9,
     "flower-planter": 0.9,
@@ -1255,8 +1137,6 @@ export function buildPropGeometry(placement) {
   switch (fitted.appearance.shape) {
     case "sealed-jar": return buildSealedJar(fitted);
     case "stone-coffin": return buildStoneCoffin(fitted);
-    case "wooden-square-table": return buildWoodenSquareTable(fitted);
-    case "wooden-stool": return buildWoodenStool(fitted);
     case "bamboo-planter": return buildBambooPlanter(fitted);
     case "grass-planter":
     case "flower-planter": return buildLeafPlanter(fitted);

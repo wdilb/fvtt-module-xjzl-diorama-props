@@ -6,9 +6,6 @@ export const RUTZ_MODULE_ID = "rutz-diorama";
 export const SUPPORTED_RUTZ_VERSION = TARGET_RUTZ_VERSION;
 export const MANAGED_RUTZ_TILE_MODE = "panel";
 const ASSET_ROOT = `modules/${MODULE_ID}/resource`;
-export const TAVERN_WOOD_TOP_TEXTURE = `${ASSET_ROOT}/materials/tavern-wood-top.png`;
-export const TAVERN_WOOD_SIDE_TEXTURE = `${ASSET_ROOT}/materials/tavern-wood-side.png`;
-export const TAVERN_BENCH_TOP_TEXTURE = `${ASSET_ROOT}/materials/tavern-bench-top.png`;
 export const IRONBOUND_CRATE_SIDE_TEXTURE = `modules/${MODULE_ID}/resource/materials/ironbound-crate-side.png`;
 export const CARVED_COFFIN_TOP_TEXTURE = `modules/${MODULE_ID}/resource/materials/carved-stone-coffin-top.png`;
 export const MOUNTAIN_PINE_TOP_TEXTURE = `${ASSET_ROOT}/materials/mountain-pine-top.png`;
@@ -61,8 +58,6 @@ const SUPPORTED_SHAPES = new Set([
   "beveled-box",
   "sealed-jar",
   "stone-coffin",
-  "wooden-square-table",
-  "wooden-stool",
   "bamboo-planter",
   "grass-planter",
   "flower-planter",
@@ -90,8 +85,6 @@ export function isTreeShape(shape) {
 const SHAPE_DEFAULTS = Object.freeze({
   "stone-coffin": { aspect: 2.4, scale: 1.8 },
   "sealed-jar": { aspect: 1, scale: 0.72 },
-  "wooden-square-table": { aspect: 1, scale: 0.92 },
-  "wooden-stool": { aspect: 1, scale: 0.92 },
   "bamboo-planter": { aspect: 1, scale: 0.9 },
   "grass-planter": { aspect: 1, scale: 0.9 },
   "flower-planter": { aspect: 1, scale: 0.9 },
