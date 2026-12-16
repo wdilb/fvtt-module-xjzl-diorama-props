@@ -618,10 +618,35 @@ export function buildPresetTileCreateData({ preset, appearance, center, gridSize
   return createData;
 }
 
-function updatePlacementRangePreview(state) {
-  const bounds = state.drag?.moved
-    ? placementCellBounds(state.drag.start, state.drag.end)
-    : defaultPlacementBounds(state.drag?.start, state.preset);
+/** 悬停、拖动与松手共用格子范围，固定模型始终以终点格为准。 */
+function placementBounds(preset, start, end, moved, surface) {
+  if (surface) return defaultPlacementBounds({ col: 0, row: 0 }, preset);
+  if (start?.type !== "cell" || end?.type !== "cell") return null;
+  return moved && !preset.glbAsset ? placementCellBounds(start, end) : defaultPlacementBounds(end, preset);
+}
+
+/** 将格子范围转换为预览和正式新建共用的场景像素数据。 */
+function placementData(preset, appearance, bounds, surface) {
+  const dimensions = canvas.dimensions;
+  const size = Number(dimensions?.size);
+  if (!(Number.isFinite(size) && size > 0)) throw new Error("Foundry 场景网格尺寸不可用。");
+  const originX = Math.floor(Number(dimensions.sceneX) / size + 1e-6) * size;
+  const originY = Math.floor(Number(dimensions.sceneY) / size + 1e-6) * size;
+  const center = {
+    x: originX + (bounds.left + bounds.width / 2) * size,
+    y: originY + (bounds.top + bounds.height / 2) * size
+  };
+  return buildPresetTileCreateData({
+    preset, appearance, center, gridSize: size, bounds, level: canvas.level, scene: canvas.scene, surface
+  });
+}
+
+/** 仅供当前视图的绘制阶段读取，虚影不加入场景文档或拾取集合。 */
+export function placementGhostTile(view) {
+  return placementState?.view === view ? placementState?.ghostTile ?? null : null;
+}
+
+function updatePlacementRangePreview(state, bounds) {
   const { view, rangeElement } = state;
   const project = view?.renderer?.project;
   if (!bounds || typeof project !== "function" || !rangeElement) return;
@@ -1300,6 +1325,7 @@ export function closePropBrowser(view = null) {
   setPropPanelButtonOn(false);
 }
 
+/** 在当前场景和楼层启动一次摆放，结束时统一释放虚影及输入监听。 */
 function armTilePlacement(view, preset, appearance) {
   cancelPropPlacement();
   const sceneId = canvas?.scene?.id ?? null;
@@ -1338,7 +1364,90 @@ function armTilePlacement(view, preset, appearance) {
     && (!game.modules?.get?.(RUTZ_MODULE_ID)?.api?.view || game.modules.get(RUTZ_MODULE_ID).api.view === view)
     && canvas?.scene?.id === state.sceneId
     && (canvas?.level?.id ?? null) === state.levelId;
+  const api = game.modules?.get?.(RUTZ_MODULE_ID)?.api;
+  let lastPointer = null;
+  let cameraFrame = null;
+  let lastMatrix = null;
+  let ghostKey = null;
+  const warnPreview = error => {
+    if (!state.previewWarned) console.warn(`${MODULE_ID} | 无法显示摆放虚影。`, error);
+    state.previewWarned = true;
+  };
+  // 只在落点或尺寸变化时刷新。原生接口失效时仍允许按原流程框选和提交。
+  const showGhost = (bounds, surface = null) => {
+    if (preset.effect || (fixedModel && typeof api?.setGhostModel !== "function")) return;
+    const key = !bounds ? null : surface ? [surface.x, surface.y, surface.liftFt].join(",")
+      : [bounds.left, bounds.top, bounds.width, bounds.height].join(",");
+    if (key === ghostKey) return;
+    try {
+      const data = bounds && placementData(preset, appearance, bounds, surface);
+      if (fixedModel) {
+        api.setGhostModel(data ? {
+          src: fixedModel.src, x: data.x, y: data.y, w: data.width, h: data.height,
+          rot: 0, lift: surface?.liftFt ?? 0
+        } : null);
+      } else {
+        state.ghostTile = data ? { ...data, id: "#placement", alpha: 0.55 } : null;
+      }
+      ghostKey = key;
+      if (Number.isFinite(view.renderer?.version)) view.renderer.version++;
+    } catch (error) {
+      warnPreview(error);
+      if (bounds && ghostKey) showGhost(null);
+    }
+  };
+  const clearPreview = () => {
+    lastPointer = null;
+    if (cameraFrame !== null) window.cancelAnimationFrame(cameraFrame);
+    cameraFrame = null;
+    rangeElement.hidden = true;
+    showGhost(null);
+  };
+  const pickSurface = event => {
+    const surface = surfacePicker ? surfacePicker(view, event, preset) : api?.surfaceSpot?.(event);
+    return surface && [surface.x, surface.y, surface.liftFt].every(Number.isFinite) ? surface : null;
+  };
+  // Rutz 拾取使用最近一次绘制的镜头。键盘平移和缩放不会产生 pointermove。
+  const watchCamera = () => {
+    cameraFrame = null;
+    if (!documentContextIsCurrent()) return cleanup();
+    if (!placementMapIsReady(view, sceneId, levelId, canvas.scene)) return clearPreview();
+    const matrix = view.renderer._lastCam?.vp;
+    if (!lastPointer || !matrix) return;
+    cameraFrame = window.requestAnimationFrame(watchCamera);
+    if (!matrix.some((value, i) => value !== lastMatrix[i])) return;
+    lastMatrix = matrix;
+    if (!state.drag) return previewHover(lastPointer);
+    // 单击锁定按下时的落点，拖出范围后只重新拾取终点。
+    if (state.drag.moved) updateDragPreview(lastPointer);
+    else if (!state.drag.surface && !state.drag.chimney) {
+      updatePlacementRangePreview(state, defaultPlacementBounds(state.drag.start, preset));
+    }
+  };
+  const trackPointer = event => {
+    lastPointer = event;
+    lastMatrix = view.renderer._lastCam?.vp;
+    if (lastMatrix && cameraFrame === null) cameraFrame = window.requestAnimationFrame(watchCamera);
+  };
+  const previewHover = event => {
+    if (preset.effect || state.drag) return;
+    if (event.target !== view.canvas || !documentContextIsCurrent()
+        || !placementMapIsReady(view, sceneId, levelId, canvas.scene)) return clearPreview();
+    trackPointer(event);
+    try {
+      const surface = event.shiftKey ? pickSurface(event) : null;
+      const hit = event.shiftKey ? null : pickPlacementStart(view, event.clientX, event.clientY);
+      showGhost(placementBounds(preset, hit, hit, false, surface), surface);
+    } catch (error) {
+      clearPreview();
+      warnPreview(error);
+    }
+  };
+  const onPointerLeave = event => {
+    if (event.target === view.canvas) clearPreview();
+  };
   const cleanup = () => {
+    clearPreview();
     const pointerId = state.drag?.pointerId;
     if (pointerId != null && view.canvas.hasPointerCapture?.(pointerId)) {
       try {
@@ -1349,6 +1458,9 @@ function armTilePlacement(view, preset, appearance) {
     }
     window.removeEventListener("pointerdown", onPointerDown, true);
     window.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("pointerleave", onPointerLeave, true);
+    window.removeEventListener("blur", clearPreview);
+    window.removeEventListener("keyup", onKeyDown, true);
     window.removeEventListener("pointerup", onPointerUp, true);
     window.removeEventListener("pointercancel", onPointerCancel, true);
     if (state.releaseKeyClaim) {
@@ -1363,6 +1475,10 @@ function armTilePlacement(view, preset, appearance) {
   };
   state.cleanup = cleanup;
   const onKeyDown = (event) => {
+    if (event.key === "Shift" && lastPointer && !state.drag && !event.repeat) {
+      const { target, clientX, clientY } = lastPointer;
+      previewHover({ target, clientX, clientY, shiftKey: event.shiftKey });
+    }
     if (event.type !== "keydown" || (event.code !== "Escape" && event.key !== "Escape") || placementState !== state) return false;
     event.preventDefault();
     if (!state.usesKeyClaim) event.stopImmediatePropagation();
@@ -1386,6 +1502,7 @@ function armTilePlacement(view, preset, appearance) {
       return;
     }
     if (!placementMapIsReady(view, state.sceneId, state.levelId, canvas.scene)) {
+      clearPreview();
       message.textContent = `等待 Rutz 加载当前楼层地图；地图就绪后再点击或拖动地面范围。`;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1403,12 +1520,14 @@ function armTilePlacement(view, preset, appearance) {
     let surface = null;
     if (event.shiftKey) {
       try {
-        surface = surfacePicker ? surfacePicker(view, event, preset) : game.modules.get(RUTZ_MODULE_ID)?.api?.surfaceSpot?.(event);
+        surface = pickSurface(event);
       } catch (error) {
+        clearPreview();
         notifyError("模型表面拾取失败，可松开 Shift 在地面摆放。", error);
         return;
       }
-      if (!surface || ![surface.x,surface.y,surface.liftFt].every(Number.isFinite)) {
+      if (!surface) {
+        clearPreview();
         ui.notifications.warn("请按住 Shift 单击模型的朝上表面，或松开 Shift 在地面摆放。");
         return;
       }
@@ -1424,15 +1543,16 @@ function armTilePlacement(view, preset, appearance) {
     }
     const start = chimney || surface ? pickPlacementGround(view, event.clientX, event.clientY) : hit;
     if (!chimney && !surface && start?.type !== "cell") {
+      clearPreview();
       ui.notifications.warn("请在地面格子上开始摆放；按住左键拖动可设置占地，按 Escape 可取消。");
       return;
     }
+    trackPointer(event);
     state.drag = {
       pointerId: event.pointerId,
       chimney,
       surface,
       start,
-      end: start,
       startX: event.clientX,
       startY: event.clientY,
       moved: false
@@ -1443,21 +1563,24 @@ function armTilePlacement(view, preset, appearance) {
       console.warn(`${MODULE_ID} | 无法捕获范围拖动指针，将继续监听窗口事件。`, error);
     }
     message.textContent = instruction;
+    const bounds = placementBounds(preset, start, start, false, surface);
+    showGhost(bounds, surface);
     if (chimney) message.textContent = "松开后为铁匠铺烟囱添加青烟，拖动则改为地面范围。";
     else if (surface) message.textContent = "松开后按模型表面标高摆放，拖动则改为地面范围。";
-    else updatePlacementRangePreview(state);
-    window.addEventListener("pointermove", onPointerMove, true);
+    else updatePlacementRangePreview(state, bounds);
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("pointercancel", onPointerCancel, true);
   };
   const onPointerMove = (event) => {
-    if (!state.drag || event.pointerId !== state.drag.pointerId) return;
+    if (!state.drag) return previewHover(event);
+    if (event.pointerId !== state.drag.pointerId) return;
     if (!documentContextIsCurrent()) {
       cleanup();
       ui.notifications.warn("场景或楼层已切换，已取消旧场景的摆放操作。");
       return;
     }
     if (!placementMapIsReady(view, state.sceneId, state.levelId, canvas.scene)) {
+      clearPreview();
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -1466,17 +1589,23 @@ function armTilePlacement(view, preset, appearance) {
     event.stopImmediatePropagation();
     if (!state.drag.moved && Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) <= 6) return;
     state.drag.moved = true;
+    trackPointer(event);
+    updateDragPreview(event);
+  };
+  const updateDragPreview = event => {
     const hit = pickPlacementGround(view, event.clientX, event.clientY);
-    if (hit?.type !== "cell") return;
-    state.drag.end = hit;
+    const bounds = placementBounds(preset, state.drag.start, hit, true, null);
+    if (!bounds) {
+      rangeElement.hidden = true;
+      return showGhost(null);
+    }
+    showGhost(bounds);
+    updatePlacementRangePreview(state, bounds);
     if (fixedModel) {
       message.textContent = `固定模型将在当前格按默认尺寸摆放；松开后打开原生图块配置。`;
       return;
     }
-    const bounds = placementCellBounds(state.drag.start, hit);
-    if (!bounds) return;
     message.textContent = `占地范围：${bounds.width} × ${bounds.height} 格；松开鼠标打开原生图块配置。`;
-    updatePlacementRangePreview(state);
   };
   const onPointerUp = async (event) => {
     if (!state.drag || event.pointerId !== state.drag.pointerId) return;
@@ -1489,7 +1618,7 @@ function armTilePlacement(view, preset, appearance) {
     }
     if (!placementMapIsReady(view, state.sceneId, state.levelId, canvas.scene)) {
       state.drag = null;
-      rangeElement.hidden = true;
+      clearPreview();
       message.textContent = "等待 Rutz 加载当前楼层地图；地图就绪后再点击或拖动地面范围。";
       ui.notifications.warn("Rutz 当前楼层地图尚未就绪，已取消这次范围选择；加载完成后请重新操作。");
       return;
@@ -1509,31 +1638,17 @@ function armTilePlacement(view, preset, appearance) {
     }
     const surface = !moved && state.drag.surface;
     const end = moved ? pickPlacementGround(view, event.clientX, event.clientY) : state.drag.start;
-    if (!surface && (end?.type !== "cell" || state.drag.start?.type !== "cell")) {
+    const bounds = placementBounds(preset, state.drag.start, end, moved, surface);
+    if (!bounds) {
       state.drag = null;
-      rangeElement.hidden = true;
+      clearPreview();
       message.textContent = instruction;
       ui.notifications.warn("请在地面格子上松开鼠标以完成摆放范围选择。");
       return;
     }
-    state.drag.end = end;
-    const bounds = surface ? defaultPlacementBounds({col:0,row:0},preset) : fixedModel
-      ? defaultPlacementBounds(end, preset)
-      : moved ? placementCellBounds(state.drag.start, end) : defaultPlacementBounds(state.drag.start, preset);
     cleanup();
     try {
-      const dimensions = canvas.dimensions;
-      const size = Number(dimensions?.size);
-      if (!(Number.isFinite(size) && size > 0)) throw new Error("Foundry 场景网格尺寸不可用。");
-      const originX = Math.floor(Number(dimensions.sceneX) / size + 1e-6) * size;
-      const originY = Math.floor(Number(dimensions.sceneY) / size + 1e-6) * size;
-      const center = {
-        x: originX + (bounds.left + bounds.width / 2) * size,
-        y: originY + (bounds.top + bounds.height / 2) * size
-      };
-      const createData = buildPresetTileCreateData({
-        preset, appearance, center, gridSize: size, bounds, level: canvas.level, scene: canvas.scene, surface
-      });
+      const createData = placementData(preset, appearance, bounds, surface);
       if (typeof canvas.tiles?._createPreview !== "function") {
         throw new Error("本机 Foundry TilesLayer._createPreview 接口不可用，未创建图块。");
       }
@@ -1551,19 +1666,25 @@ function armTilePlacement(view, preset, appearance) {
     event.preventDefault();
     event.stopImmediatePropagation();
     state.drag = null;
-    rangeElement.hidden = true;
+    clearPreview();
     message.textContent = instruction;
   };
   cancel.addEventListener("click", cleanup);
   // 在 window 捕获阶段先于 XJZL/Rutz 的画布放置监听接管该次点击。
   window.addEventListener("pointerdown", onPointerDown, true);
+  window.addEventListener("pointermove", onPointerMove, true);
+  window.addEventListener("pointerleave", onPointerLeave, true);
+  window.addEventListener("blur", clearPreview);
   placementState = state;
   const claimKeys = game.modules?.get?.(RUTZ_MODULE_ID)?.api?.claimKeys;
   const releaseKeyClaim = typeof claimKeys === "function" ? claimKeys(onKeyDown) : null;
   if (typeof releaseKeyClaim === "function") {
     state.releaseKeyClaim = releaseKeyClaim;
     state.usesKeyClaim = true;
-  } else window.addEventListener("keydown", onKeyDown, true);
+  } else {
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyDown, true);
+  }
   setPropPanelButtonOn(true);
 }
 

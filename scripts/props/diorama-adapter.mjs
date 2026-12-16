@@ -11,7 +11,7 @@ import {
   rockClusterParts
 } from "./prop-geometry.mjs";
 import { checkRutzCompatibility, isHouseShape, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
-import { closePropBrowser, openPropBrowser } from "./prop-browser.mjs";
+import { closePropBrowser, openPropBrowser, placementGhostTile } from "./prop-browser.mjs";
 import { visionMode } from "../diorama/diorama-view-state.mjs";
 
 const VERTEX_STRIDE = 11 * Float32Array.BYTES_PER_ELEMENT;
@@ -88,6 +88,7 @@ uniform float u_topTextureOn;
 uniform float u_sideTextureOn;
 uniform float u_shadowOn;
 uniform float u_shadowPass;
+uniform float u_ghost;
 uniform int u_canopyOpeningCount;
 uniform vec3 u_canopyOpenings[${MAX_CANOPY_OPENINGS}];
 out vec4 outColor;
@@ -109,6 +110,8 @@ void main() {
   bool canopy = (v_surface > 2.5 && v_surface < 4.5) || (v_surface > 5.5 && !particle);
   if (u_visionOn > 0.5 && texture(u_vision, v_map / u_mapSize).r < 0.25) discard;
   if (u_shadowPass > 0.5 && (particle || v_color.a < 0.6)) discard;
+  // 同一屏幕像素的各层几何同步透空，避免屋顶、墙面和内部构件叠成实色。
+  if (u_ghost > 0.5 && mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) < 1.0) discard;
   if (canopy) {
     for (int i = 0; i < u_canopyOpeningCount; i++) {
       vec3 opening = u_canopyOpenings[i];
@@ -160,6 +163,7 @@ void main() {
     }
   }
   if (color.a < 0.02) discard;
+  if (u_ghost > 0.5) color.a = min(1.0, color.a * 2.0);
   if (u_shadowPass > 0.5 && color.a < 0.4) discard;
   if (u_shadowOn > 0.5 && !particle) color.rgb *= shadowLight();
   outColor = color;
@@ -273,6 +277,7 @@ function createResources(renderer) {
         visionOn: gl.getUniformLocation(program, "u_visionOn"),
         shadowOn: gl.getUniformLocation(program, "u_shadowOn"),
         shadowPass: gl.getUniformLocation(program, "u_shadowPass"),
+        ghost: gl.getUniformLocation(program, "u_ghost"),
         topTextureOn: gl.getUniformLocation(program, "u_topTextureOn"),
         sideTextureOn: gl.getUniformLocation(program, "u_sideTextureOn")
       }
@@ -305,7 +310,7 @@ function tileIsOnViewedLevel(tile, levelId) {
 }
 
 function controlledCanopyOpenings(renderer, placements) {
-  const trees = placements.filter(({ appearance }) => isTreeShape(appearance.shape)).map(fitPlacementToModel);
+  const trees = placements.filter(({ ghost, appearance }) => !ghost && isTreeShape(appearance.shape)).map(fitPlacementToModel);
   if (!trees.length) return null;
   const openings = [];
   // Rutz 的记录含拖动时的显示位置。只给靠近树冠的受控角色上传开口。
@@ -403,8 +408,8 @@ function transientTileTransforms(view) {
   return transforms;
 }
 
-/** 按当前楼层收集道具，传入 effects 时同步采集世界坐标发射器；拾取路径只读取实体。 */
-export function collectPlacements(renderer, view, effects = null, poses = null, markers = null) {
+/** 按当前楼层收集道具和可选发射器。只有绘制阶段传入虚影，拾取路径只读取实体。 */
+export function collectPlacements(renderer, view, effects = null, poses = null, markers = null, ghostTile = null) {
   const scene = canvas?.scene;
   const dimensions = canvas?.dimensions;
   if (!scene || !dimensions?.size || !renderer?.topAt) return [];
@@ -435,12 +440,13 @@ export function collectPlacements(renderer, view, effects = null, poses = null, 
   const placements = [];
   const vision = (effects || markers) && visionMode(renderer);
 
-  for (const tile of currentSceneTiles(scene)) {
+  const tiles = currentSceneTiles(scene);
+  for (const tile of ghostTile ? [...tiles, ghostTile] : tiles) {
     const appearance = readAppearance(tile);
     const native = tile.flags?.[RUTZ_MODULE_ID];
     const pose = poses?.get(tile.id);
     const age = effects && pose?.rig.lid && pose.target === "open" && pose.from < 1 ? (performance.now()-pose.time)/920 : Infinity;
-    const fx = effects && effectOptions(tile, appearance?.shape);
+    const fx = effects && tile !== ghostTile && effectOptions(tile, appearance?.shape);
     const visibleFx = effects && (fx || age < 1 || pose?.target === "lit") && native?.show !== "2d"
       && (tileRule !== "set" || native?.show || native?.tileMode);
     const marker = markers && emitterKind(tile) && native?.show !== "2d";
@@ -476,7 +482,8 @@ export function collectPlacements(renderer, view, effects = null, poses = null, 
       height: appearance?.height ?? (fx?.cherry ? 2.65*Math.sqrt(width*depth/(2.8*2.4)) : 0),
       groundY: ground,
       baseY: ground + elevationDelta,
-      preview: Boolean(preview),
+      preview: Boolean(preview) || tile === ghostTile,
+      ghost: tile === ghostTile,
       alpha: Math.min(1, Math.max(0, alpha)),
       appearance
     };
@@ -1131,7 +1138,7 @@ function preparePropFrame(renderer, view) {
   const effects = [];
   const markers = view._tileOn && game.user?.isGM ? [] : null;
   const placements = deferred ? [] : collectPlacements(renderer, view, quality ? effects : null,
-    quality ? state?.propPoses : null, markers);
+    quality ? state?.propPoses : null, markers, placementGhostTile(view));
   const windStrength = Number.isFinite(pitch) && pitch < 80
     ? 0.033 * Math.max(0, Math.min(1, (80 - pitch) / 46))
     : 0;
@@ -1163,7 +1170,7 @@ function scheduleAnimationFrame(state, sceneId) {
 }
 
 function materialBatchKey(placement) {
-  return `${placement.appearance.topTexture}\u0000${placement.appearance.sideTexture}`;
+  return `${placement.ghost ? "ghost" : ""}\u0000${placement.appearance.topTexture}\u0000${placement.appearance.sideTexture}`;
 }
 
 function placementGeometrySignature(placement) {
@@ -1185,6 +1192,7 @@ function getPropBatch(state, batches, placement) {
     const sideTexturePath = placement.appearance.sideTexture;
     batch = {
       key,
+      ghost: placement.ghost,
       topTexturePath,
       sideTexturePath,
       members: new Set(),
@@ -1305,6 +1313,7 @@ function drawPropBatches(state) {
   ]) {
     for (const batch of batches.values()) {
       if (!uploadPropBatch(state, batch, meshes, usage)) continue;
+      gl.uniform1f(state.uniforms.ghost, batch.ghost ? 1 : 0);
       gl.bindVertexArray(batch.resource.vao);
       gl.activeTexture(gl.TEXTURE7);
       gl.bindTexture(gl.TEXTURE_2D, state.textures.get(batch.topTexturePath)?.texture ?? null);
@@ -1327,6 +1336,7 @@ function drawPropPass(state, renderer, vp, frame, { depthOnly = false, receiveSh
   try {
     saved = snapshotDrawState(gl);
     gl.useProgram(state.program);
+    gl.uniform1f(state.uniforms.ghost, 0);
     gl.uniformMatrix4fv(state.uniforms.vp, false, vp);
     if (receiveShadow) gl.uniformMatrix4fv(state.uniforms.lightVp, false, frame.light.vp);
     gl.uniform1f(state.uniforms.windPhase, frame.windPhase ?? 0);
@@ -1379,6 +1389,7 @@ function drawContactShadows(state, placements, receiveShadow) {
   const shadows = [];
   let vertexCount = 0;
   for (const placement of placements) {
+    if (placement.ghost) continue;
     const shadow = buildPropContactShadow({ ...placement, alpha: placement.alpha * strength }, placement.groundY);
     if (!shadow?.length) continue;
     shadows.push(shadow);

@@ -98,6 +98,20 @@ test("无下限楼层回退到 0，箱体高度沿用 Rutz 空间单位", () => 
   });
 });
 
+test("摆放虚影复用实体的地形和标高计算，只进入绘制用的动态批次", () => {
+  const { globals, renderer, view, tile, scene } = makePlacementContext();
+  const ghost = { ...tile, id: "#placement", alpha: 0.55, width: 250, height: 120 };
+  renderer.topAt = () => 2;
+  withGlobals(globals, () => {
+    const [, preview] = collectPlacements(renderer, view, null, null, null, ghost);
+    assert.equal(preview.ghost, true);
+    assert.equal(preview.preview, true);
+    assert.deepEqual([preview.x, preview.z, preview.baseY, preview.width, preview.depth], [2, 2, 3, 2.5, 1.2]);
+    assert.deepEqual(collectPlacements(renderer, view).map(p => p.id), [tile.id]);
+    assert.equal(scene.tiles.length, 1);
+  });
+});
+
 test("有效 viewTiles=all 优先于旧 hideTiles=true", () => {
   const { globals, renderer, view } = makePlacementContext({ viewTiles: "all", hideTiles: true });
   withGlobals(globals, () => assert.equal(collectPlacements(renderer, view).length, 1));

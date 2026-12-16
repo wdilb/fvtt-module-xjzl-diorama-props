@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
-import { applyAppearanceToTileTargets, BUILTIN_GROUPS, BUILTIN_PRESETS, buildPresetTileCreateData, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, isPlacingProp, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementLevelDefaults, placementMapIsReady } from "../scripts/props/prop-browser.mjs";
+import { applyAppearanceToTileTargets, BUILTIN_GROUPS, BUILTIN_PRESETS, buildPresetTileCreateData, cancelPropPlacement, defaultPlacementBounds, enforceManagedPropTileMode, flattenNewPropFlags, installPropBrowser, isPlacingProp, mergeNewPropSubmission, openPropBrowser, pickPlacementStart, placementCellBounds, placementGhostTile, placementLevelDefaults, placementMapIsReady } from "../scripts/props/prop-browser.mjs";
 import { DEFAULT_APPEARANCE, isHouseShape, MANAGED_RUTZ_TILE_MODE, MODULE_ID, RUTZ_MODULE_ID, SUPPORTED_RUTZ_VERSION } from "../scripts/props/props-data.mjs";
 
 function loadHandlebars() {
@@ -806,18 +806,49 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       preventDefault() {},
       stopImmediatePropagation() {}
     });
+    const ghostBounds = () => {
+      const { x, y, width, height } = placementGhostTile(view);
+      return [x, y, width, height];
+    };
+    let cameraFrame;
+    window.requestAnimationFrame = callback => { cameraFrame = callback; return 1; };
+    window.cancelAnimationFrame = () => { cameraFrame = null; };
+    view.renderer._lastCam = { vp: [1, 0] };
+    await windowListeners.get("pointermove")(pointerEvent("pointermove", 40, 60));
+    assert.deepEqual(ghostBounds(), [350, 400, 300, 200]);
+    const picks = groundPickOptions.length;
+    cameraFrame();
+    assert.equal(groundPickOptions.length, picks, "镜头静止时不重复拾取");
+    const originalHit = groundHitAt;
+    groundHitAt = () => ({ type: "cell", col: 4, row: 5 });
+    view.renderer._lastCam = { vp: [1, 2] };
+    cameraFrame();
+    assert.deepEqual(ghostBounds(), [550, 600, 300, 200], "键盘平移后按原指针位置重新拾取");
+    groundHitAt = originalHit;
+    assert.equal(previewData, null);
+    await windowListeners.get("pointerleave")(pointerEvent("pointerleave", 40, 60));
+    assert.equal(cameraFrame, null);
+    assert.equal(placementGhostTile(view), null);
     await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
+    groundHitAt = () => ({ type: "cell", col: 3, row: 5 });
     await windowListeners.get("pointermove")(pointerEvent("pointermove", 90, 100));
+    assert.deepEqual(ghostBounds(), [300, 450, 200, 300]);
+    groundHitAt = originalHit;
+    view.renderer._lastCam = { vp: [1, 1] };
+    cameraFrame();
+    assert.deepEqual(ghostBounds(), [350, 450, 300, 300]);
     const rangeElement = domElements.filter((entry) => entry.className === "xjzl-prop-placement-range").at(-1);
     assert.equal(rangeElement.hidden, false);
     assert.match(rangeElement.style.clipPath, /^polygon\(/);
     await windowListeners.get("pointerup")(pointerEvent("pointerup", 90, 100));
+    assert.equal(placementGhostTile(view), null);
+    assert.equal(windowListeners.has("pointermove"), false);
     assert.equal(previewData.width, 300);
     assert.equal(previewData.height, 300);
     assert.equal(previewData.x, 350);
     assert.equal(previewData.y, 450);
     assert.deepEqual(previewData.levels, ["level-1"]);
-    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 2);
+    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 3);
     assert.ok(groundPickOptions.filter((options) => options.tokens === false)
       .every((options) => options.tokens === false && options.doors === false));
     assert.ok(groundPickOptions.filter((options) => options.tokenFootprintFallback === false)
@@ -838,12 +869,18 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(previewData.flags[MODULE_ID]._managedRutzDisplay.managedValue, "3d");
     assert.equal(previewData.x, 350);
     assert.equal(previewData.y, 400);
-    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 2);
+    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 3);
 
     assert.equal(openPropBrowser(view), true);
     game.modules.get(RUTZ_MODULE_ID).api.surfaceSpot = () => ({ x:123, y:284, liftFt:7.5 });
     const floor = previewData.elevation;
     await app.place();
+    await windowListeners.get("pointermove")(pointerEvent("pointermove", 40, 60));
+    claimedKeyHandler({ type: "keydown", key: "Shift", shiftKey: true });
+    assert.deepEqual(ghostBounds(), [123, 284, 300, 200]);
+    assert.equal(placementGhostTile(view).elevation, floor + 7.5);
+    claimedKeyHandler({ type: "keyup", key: "Shift", shiftKey: false });
+    assert.deepEqual(ghostBounds(), [350, 400, 300, 200]);
     await windowListeners.get("pointerdown")({ ...pointerEvent("pointerdown",40,60), shiftKey:true });
     await windowListeners.get("pointerup")(pointerEvent("pointerup",40,60));
     assert.deepEqual([previewData.x,previewData.y,previewData.elevation],[123,284,floor+7.5]);
@@ -961,6 +998,8 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       assert.equal(previewData.texture.fit, "contain");
       assert.deepEqual(previewData.levels, ["level-1"]);
     }
+    let nativeGhost = null;
+    game.modules.get(RUTZ_MODULE_ID).api.setGhostModel = model => { nativeGhost = model; };
     for (const [id, size] of [
       ["sealed-wine-jar", [72, 72]], ["stone-lantern", [74, 74]],
       ["courtyard-gate", [680, 220]], ["memorial-paifang", [630, 160]],
@@ -1008,8 +1047,33 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
         assert.match(gate.groups.find(({ selected }) => selected).image, new RegExp(`${id}-model\\.png$`));
       }
       await app.place();
+      await windowListeners.get("pointermove")({ ...pointerEvent("pointermove", 40, 60), shiftKey: true });
+      assert.deepEqual([nativeGhost.x, nativeGhost.y, nativeGhost.lift], [123, 284, 7.5]);
+      view.renderer.opts = { models: "off" };
       await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
-      await windowListeners.get("pointerup")(pointerEvent("pointerup", 40, 60));
+      assert.equal(typeof cameraFrame, "function");
+      const range = domElements.findLast(entry => entry.className === "xjzl-prop-placement-range");
+      assert.equal(range.hidden, false, "关闭模型显示后仍保留 GLB 范围框");
+      const drag = id === "moon-bridge";
+      if (drag) {
+        const left = range.style.left;
+        await windowListeners.get("pointermove")(pointerEvent("pointermove", 90, 100));
+        assert.notEqual(range.style.left, left);
+        const beforePan = nativeGhost.x;
+        groundHitAt = () => ({ type: "cell", col: 5, row: 5 });
+        view.renderer._lastCam = { vp: [1, 3] };
+        cameraFrame();
+        assert.equal(nativeGhost.x, beforePan + 100);
+      }
+      delete view.renderer.opts;
+      const ghost = nativeGhost;
+      assert.deepEqual([ghost.w, ghost.h], size);
+      assert.equal(ghost.lift, 0);
+      await windowListeners.get("pointerup")(pointerEvent("pointerup", drag ? 90 : 40, drag ? 100 : 60));
+      groundHitAt = originalHit;
+      assert.equal(cameraFrame, null);
+      assert.equal(nativeGhost, null);
+      assert.deepEqual([ghost.x, ghost.y, ghost.src], [previewData.x, previewData.y, previewData.flags[RUTZ_MODULE_ID].model]);
       assert.deepEqual([previewData.width, previewData.height], size);
       assert.equal(previewData.flags[MODULE_ID], undefined, "GLB 摆放不写程序化外观 flags");
       assert.ok(previewData.flags[RUTZ_MODULE_ID].model.endsWith(`/${id}.glb`));
@@ -1017,6 +1081,20 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       controls.enabled.checked = true;
       app.enabled = true;
     }
+    await app.place();
+    await windowListeners.get("pointermove")(pointerEvent("pointermove", 40, 60));
+    assert.ok(nativeGhost);
+    claimedKeyHandler({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(nativeGhost, null);
+    assert.equal(windowListeners.has("pointermove"), false);
+    await app.place();
+    await windowListeners.get("pointermove")(pointerEvent("pointermove", 40, 60));
+    assert.ok(nativeGhost);
+    canvas.level.id = "level-2";
+    cameraFrame();
+    assert.equal(nativeGhost, null);
+    assert.equal(isPlacingProp(view), false);
+    canvas.level.id = "level-1";
     app.choosePreset("builtin:stone-well");
     const wellAppearance = BUILTIN_PRESETS.find(({ id }) => id === "stone-well").appearance;
     for (const field of ["shape", "modelAspectRatio", "footprintScale", "height", "bevel", "topColor", "sideColor", "topTexture", "sideTexture"]) {
