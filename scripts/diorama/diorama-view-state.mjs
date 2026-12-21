@@ -3,7 +3,7 @@ const VISION_BLOCKED_CLASS = "xjzl-diorama-vision-blocked";
 const guardedViews = new WeakMap();
 
 /** 本模组支持的 Rutz Diorama 版本。 */
-export const TARGET_RUTZ_VERSION = "3.0.0";
+export const TARGET_RUTZ_VERSION = "3.0.1";
 
 /** 判断已启用的 Rutz 是否符合目标版本。 */
 export function isRutz3Compatible(module = globalThis.game?.modules?.get?.(RUTZ_MODULE_ID)) {

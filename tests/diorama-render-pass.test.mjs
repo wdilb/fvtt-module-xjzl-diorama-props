@@ -163,7 +163,7 @@ test("贴地火焰包装原样透传 _drawAreas 参数、this 和返回值，暂
   view.renderer = renderer;
   const previousGame = globalThis.game;
   const previousCanvas = globalThis.canvas;
-  globalThis.game = { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0" } : null } };
+  globalThis.game = { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1" } : null } };
   globalThis.canvas = { ready: true, scene: { id: "scene" } };
   try {
     assert.equal(installDioramaRenderPass(renderer, view, () => true), true);
@@ -192,7 +192,7 @@ test("恢复贴地火焰入口时保留暂停期间由第三方替换的 _drawAr
   view.renderer = renderer;
   const previousGame = globalThis.game;
   const previousCanvas = globalThis.canvas;
-  globalThis.game = { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0" } : null } };
+  globalThis.game = { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1" } : null } };
   globalThis.canvas = { ready: true, scene: { id: "scene" } };
   try {
     assert.equal(installDioramaRenderPass(renderer, view, () => true), true);
@@ -220,7 +220,7 @@ test("第三方外层包装保留本模组火焰调用链并在恢复后重新�
   view.renderer = renderer;
   const previousGame = globalThis.game;
   const previousCanvas = globalThis.canvas;
-  globalThis.game = { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0" } : null } };
+  globalThis.game = { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1" } : null } };
   globalThis.canvas = { ready: true, scene: { id: "scene" } };
   try {
     assert.equal(installDioramaRenderPass(renderer, view, () => { activeChecks++; return true; }), true);

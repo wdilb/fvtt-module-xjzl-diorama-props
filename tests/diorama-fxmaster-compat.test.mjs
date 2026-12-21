@@ -85,7 +85,7 @@ test("未激活 fxmaster 或客户端开关关闭时零侵入并跳过桥接安�
     const settings = new Map([ ["xjzl-system.dioramaFxMasterBridge", {}] ]);
     withGlobals({
         game: {
-            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.1" : undefined }) },
             settings: {
                 settings,
                 get: (_ns, k) => (k === "dioramaFxMasterBridge" ? false : true),
@@ -128,6 +128,41 @@ test("resolveWeatherKind 与 resolveFxMasterPictures 正确路由立体天气与
     const summerPics = resolveFxMasterPictures("summerleaves", { plusActive: true });
     assert.ok(summerPics.tex.length >= 20);
     assert.match(summerPics.tex[0], /modules\/fxmaster-plus\/assets\/particle-effects\/effects\/summer-leaves\/.+\.webp$/);
+});
+
+test("全场雨雪附带 FXMaster 抑制遮罩时仍提供无区域地表状态", () => {
+    const region = {
+        id: "roof",
+        shapes: [{ type: "rectangle", x: 100, y: 100, width: 100, height: 100 }],
+        polygonTree: { testPoint: () => true },
+        behaviors: [{ id: "suppress", type: "fxmaster.suppressSceneParticles", system: {} }]
+    };
+    const scene = { id: "weather", flags: { fxmaster: {} }, regions: [region] };
+    withGlobals({
+        game: { user: { getFlag: () => [] }, modules: { get: () => ({ active: true }) }, settings: { settings: new Map(), get: () => true } },
+        canvas: { scene, dimensions: { size: 100, sceneX: 0, sceneY: 0, sceneWidth: 400, sceneHeight: 400 } },
+        CONFIG: { fxmaster: {
+            particleEffects: { snow: class {}, rain: class {}, hail: class {} },
+            collectActiveEffectDefinitions: () => [
+                { scope: "scene", kind: "particle", id: "snow", type: "snow", options: { density: 1 } },
+                { scope: "scene", kind: "particle", id: "rain", type: "rain", options: { density: 1 } },
+                { scope: "scene", kind: "particle", id: "hail", type: "hail", options: { density: 1 } },
+                { scope: "scene", kind: "particle", id: "clear-rain", type: "rain", options: { density: 1, alpha: 0 } }
+            ]
+        } }
+    }, () => {
+        const state = collectDioramaFxMasterState(scene);
+        assert.ok(state.weatherLayers.find(layer => layer.uid === "fxm:scene:particle:snow").area);
+        assert.ok(state.weatherLayers.find(layer => layer.uid === "fxm:scene:particle:rain").area);
+        const rain = state.weatherLayers.find(layer => layer.uid === "fxm:scene:particle:rain");
+        assert.equal(rain.groundDim, Math.max(0.25, Math.min(1, 0.6 * rain.density)));
+        assert.equal(state.weatherLayers.find(layer => layer.uid === "fxm:scene:particle:hail").groundDim, 0.5);
+        assert.equal(state.weatherLayers.find(layer => layer.uid === "fxm:scene:particle:clear-rain").groundDim, undefined);
+        const ground = state.weatherLayers.find(layer => layer.kind === "ground");
+        assert.ok(ground.snowAmount > 0.5);
+        assert.ok(ground.wet > 0.7);
+        assert.equal(ground.area, undefined);
+    });
 });
 
 test("collectDioramaFxMasterState 支持官方 API、降级解析 Region behavior.system、隐藏过滤、栈排序与抑制", () => {
@@ -231,6 +266,12 @@ test("collectDioramaFxMasterState 支持官方 API、降级解析 Region behavio
         assert.equal(state.pixiFilters[2].edgeFade, 0.3);
         assert.equal(state.suppressParticles.length, 1);
         assert.equal(state.suppressFilters.length, 1);
+
+        const indoor = { ...regionSuppressDoc, behaviors: [{ id: "roof", type: "suppressWeather" }] };
+        const sheltered = collectDioramaFxMasterState({ ...scene, regions: [indoor] });
+        assert.equal(sheltered.suppressWeather.length, 1);
+        assert.equal(sheltered.weatherLayers[0].area, null, "室内落叶使用原生 shelter，避免重复构建区域遮罩");
+        assert.equal(sheltered.suppressFilters.length, 1, "室内 PIXI 滤镜继续使用区域遮罩");
     });
 
     // 2. 无 collectActiveEffectDefinitions 时降级读取 FXMaster 8.4.2 behavior.system 平铺字段
@@ -585,7 +626,7 @@ test("WeatherOverlay 多粒子补丁与 PIXI 滤镜/粒子桥接生命周期及�
                     if (idx >= 0) tickerListeners.splice(idx, 1);
                 }
             }
-        }
+        },
     };
 
     const supFilterRegion = {
@@ -647,7 +688,7 @@ test("WeatherOverlay 多粒子补丁与 PIXI 滤镜/粒子桥接生命周期及�
             game: {
                 user: { getFlag: () => [] },
                 modules: { get: id => id === "rutz-diorama"
-                    ? { active: true, version: "3.0.0", api: { isOpen: true, view } }
+                    ? { active: true, version: "3.0.1", api: { isOpen: true, view } }
                     : { active: true } },
                 settings: {
                     settings: new Map([["xjzl-diorama-props.dioramaFxMasterBridge", {}]]),
@@ -1096,7 +1137,7 @@ test("fireparticles 与仿射平面粒子在 2.5D 下保持场景尺寸、贴合
         },
         game: {
             user: { getFlag: () => [] },
-            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.1" : undefined }) },
             settings: { settings: new Map(), get: () => true }
         },
         canvas: {
@@ -1405,7 +1446,7 @@ test("fireparticles 隔离场景灯光副作用并按实例透传 regionId/behav
         },
         game: {
             user: { isGM: true, getFlag: () => [] },
-            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.1" : undefined }) },
             settings: { settings: new Map(), get: () => true }
         },
         canvas: { scene, dimensions: { size: 100, sceneX: 0, sceneY: 0, sceneWidth: 400, sceneHeight: 400 } },
@@ -1539,6 +1580,7 @@ test("clientSettingChanged 关闭天气/Token 门控重算、绝招反冲画布�
     viewCanvas.parentElement = root;
     const weather = {
         layers: [],
+        groundLayers: [],
         tint: { hidden: false },
         set(list) {
             weatherSetCount++;
@@ -1569,7 +1611,7 @@ test("clientSettingChanged 关闭天气/Token 门控重算、绝招反冲画布�
             modules: {
                 get: id => ({
                     active: true,
-                    version: id === "rutz-diorama" ? "3.0.0" : undefined,
+                    version: id === "rutz-diorama" ? "3.0.1" : undefined,
                     api: id === "rutz-diorama" ? { isOpen: true, view } : undefined
                 })
             },
@@ -1660,6 +1702,7 @@ test("clientSettingChanged 关闭天气/Token 门控重算、绝招反冲画布�
 test("PIXI 初始化失败时降级并保留 Rutz 原生 look/lightning 与 CSS 滤镜表现", async () => {
     const hooks = new Map();
     let disableAll = false;
+    let wet = 0.3;
     const viewCanvas = { width: 800, height: 600, clientWidth: 800, clientHeight: 600, style: { filter: "sepia(0.4)" }, after() {} };
     const root = { clientWidth: 800, clientHeight: 600, getBoundingClientRect: () => ({ width: 800, height: 600 }), appendChild() {} };
     viewCanvas.parentElement = root;
@@ -1672,21 +1715,32 @@ test("PIXI 初始化失败时降级并保留 Rutz 原生 look/lightning 与 CSS 
             this.layers = [];
             this.look = null;
             this.bolt = null;
+            this.groundLayers = [];
             for (const l of list) {
                 if (l.kind === "look") this.look = l;
                 else if (l.kind === "lightning") this.bolt = l;
+                else if (l.kind === "ground") { this.ground = l; this.groundLayers.push(l); }
                 else this.layers.push(l);
             }
-        }
+        },
+        groundWish() { return { snow: 0, wet: 0, dim: 0 }; }
     };
     const view = {
         root,
         canvas: viewCanvas,
         renderer: { canvas: viewCanvas, render() {} },
         weather,
+        setWeather(list) {
+            weather.set(list);
+            this.groundWet = weather.ground?.wet;
+        },
         cfg: {
             weatherProvider: () => [
                 { kind: "rain", density: 1, wind: 1, tint: null },
+                { kind: "ground", snowAmount: 0.8, wet: 0.2 },
+                { kind: "ground", snowAmount: 0, wet: 0.7 },
+                { kind: "ground", wet },
+                { kind: "snow", density: 3, wind: 2, speed: 2, snowAmount: 1 },
                 // 同时存在带 alpha 的雾粒子与无 alpha 的雾滤镜时，降级分支应只保留后者避免雾粒子双绘
                 { kind: "fog", density: 0.9, speed: 1, scale: 1, alpha: 0.8, tint: "#aaaaaa" },
                 { kind: "fog", density: 1.2, speed: 0.8, scale: 1.5, dir: 0.5, tint: "#cccccc" },
@@ -1718,22 +1772,28 @@ test("PIXI 初始化失败时降级并保留 Rutz 原生 look/lightning 与 CSS 
             },
             game: {
                 user: { getFlag: () => [] },
-                modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
+                modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.1" : undefined }) },
                 settings: {
                     settings: new Map([["fxmaster.disableAll", {}], ["rutz-diorama.weather", {}]]),
                     get: (_ns, k) => (k === "disableAll" ? disableAll : true)
                 }
             },
             canvas: {
-                scene: { id: "sFail", flags: { fxmaster: {} }, regions: [] },
+                scene: { id: "sFail", flags: { fxmaster: {} }, regions: [{
+                    id: "particle-suppress",
+                    shapes: [{ type: "rectangle", x: 0, y: 0, width: 100, height: 100 }],
+                    polygonTree: { testPoint: () => true },
+                    behaviors: [{ id: "suppress", type: "fxmaster.suppressSceneParticles", system: {} }]
+                }] },
                 dimensions: { size: 100, sceneX: 0, sceneY: 0, sceneWidth: 400, sceneHeight: 400 }
             },
             CONFIG: {
                 fxmaster: {
-                    particleEffects: { sandstorm: class {} },
+                    particleEffects: { sandstorm: class {}, rain: class {} },
                     filterEffects: { oldfilm: class {}, fog: class {} },
                     collectActiveEffectDefinitions: () => [
                         { scope: "scene", kind: "particle", id: "pSand", type: "sandstorm", options: {} },
+                        { scope: "scene", kind: "particle", id: "pRain", type: "rain", options: { density: 1 } },
                         { scope: "scene", kind: "filter", id: "f1", type: "oldfilm", options: {} },
                         { scope: "scene", kind: "filter", id: "f2", type: "fog", options: {} }
                     ]
@@ -1741,6 +1801,23 @@ test("PIXI 初始化失败时降级并保留 Rutz 原生 look/lightning 与 CSS 
             }
         }, async () => {
             const cleanup = installDioramaFxMasterBridge(view, () => true);
+            assert.ok(view.groundWet > 0.8);
+            const fxmCount = weather.layers.filter(layer => layer.uid?.startsWith("fxm:")).length;
+            view.setWeather([]);
+            assert.equal(weather.layers.filter(layer => layer.uid?.startsWith("fxm:")).length, fxmCount,
+                "原生空天气刷新仍合并 FXMaster 粒子");
+            wet = 0.7;
+            view.setWeather(view.cfg.weatherProvider());
+            assert.ok(view.groundWet > 0.8, "FXMaster 降雨的湿润值应与 Days 地表值合并");
+            assert.equal(weather.groundLayers.length, 1, "多来源地表状态只提交一次");
+            assert.equal(weather.ground.snowAmount, 0.8, "保留 Days 的较高残雪");
+            assert.ok(weather.ground.wet > 0.8, "保留全场 FXMaster 降雨的较高湿润值");
+            assert.equal(weather.layers.find(l => l.uid === "core:snow").speed, 2);
+            assert.ok(weather.groundWish().dim > 0.25, "受粒子遮罩的全场降雨仍保留光照变暗");
+            view.setWeather([{ kind: "ground", wet: 0.9 }]);
+            assert.equal(view.groundWet, 0.9);
+            assert.ok(weather.layers.some(l => l.uid.startsWith("fxm:")), "时钟更新地表时保留 FXMaster 粒子");
+            view.setWeather(view.cfg.weatherProvider());
             assert.ok(weather.look, "PIXI 初始化失败时应保留 Rutz 原生 look 表现");
             assert.ok(weather.bolt, "PIXI 初始化失败时应保留 Rutz 原生 lightning 表现");
             assert.equal(
@@ -1760,7 +1837,7 @@ test("PIXI 初始化失败时降级并保留 Rutz 原生 look/lightning 与 CSS 
             assert.equal(weather.look, null, "disableAll=true 后降级分支不应再回传 FXMaster look");
             assert.equal(weather.bolt, null, "disableAll=true 后降级分支不应再回传 FXMaster lightning");
             assert.equal(weather.layers.some(l => String(l.uid).startsWith("rutz:fog:")), false, "disableAll=true 后不应再回传 FXMaster fog");
-            assert.deepEqual(weather.layers.map(l => l.uid), ["core:rain"], "disableAll=true 后应继续保留 Foundry 原生核心天气");
+            assert.deepEqual(weather.layers.map(l => l.uid), ["core:rain", "core:snow"], "disableAll=true 后应继续保留 Foundry 原生核心天气");
 
             cleanup();
         });
@@ -1914,7 +1991,7 @@ test("fxmaster.disableAll 通过 createSetting/updateSetting 同步并支持区�
         },
         game: {
             user: { getFlag: () => [] },
-            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
+            modules: { get: id => ({ active: true, version: id === "rutz-diorama" ? "3.0.1" : undefined }) },
             settings: {
                 settings: new Map([["fxmaster.disableAll", {}], ["rutz-diorama.weather", {}], ["xjzl-system.dioramaFxMasterBridge", {}]]),
                 get: (_ns, k) => (k === "disableAll" ? disableAll : true)

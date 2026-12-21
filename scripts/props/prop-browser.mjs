@@ -529,11 +529,11 @@ export async function applyAppearanceToTileTargets({ targets, appearance, enable
   };
 }
 
-/** 原生模型、独立发射器与 Rutz Props 图块不接受程序化外观。 */
+/** 原生模型、平台、独立发射器与 Rutz Props 图块不接受程序化外观。 */
 function isRutzOwnedTile(tile) {
   const rutzFlags = tile?.flags?.[RUTZ_MODULE_ID] ?? {};
   const hasRutzPropsItem = RUTZ_PROPS_MODULE_IDS.some((id) => tile?.flags?.[id]?.item);
-  return Boolean(emitterKind(tile)) || (rutzFlags.tileMode === "model" && !readAppearance(tile)) || hasRutzPropsItem;
+  return Boolean(emitterKind(tile)) || (["model", "deck"].includes(rutzFlags.tileMode) && !readAppearance(tile)) || hasRutzPropsItem;
 }
 
 /** 为新图块指定当前楼层，并沿用 Rutz 多楼层的有限底部标高基准。 */
@@ -1404,7 +1404,9 @@ function armTilePlacement(view, preset, appearance) {
     showGhost(null);
   };
   const pickSurface = event => {
-    const surface = surfacePicker ? surfacePicker(view, event, preset) : api?.surfaceSpot?.(event);
+    const dims = fixedModel?.dimensions;
+    const surface = surfacePicker ? surfacePicker(view, event, preset)
+      : api?.surfaceSpot?.(event, dims ? { w: dims.width, h: dims.depth, rot: 0 } : null);
     return surface && [surface.x, surface.y, surface.liftFt].every(Number.isFinite) ? surface : null;
   };
   // Rutz 拾取使用最近一次绘制的镜头。键盘平移和缩放不会产生 pointermove。

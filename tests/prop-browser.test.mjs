@@ -251,7 +251,7 @@ test("Rutz 3.0 渲染程序化道具 TileConfig 时不写入旧文档", async ()
   await withGlobalsAsync({
     game: {
       user: { isGM: true },
-      modules: { get: id => id === RUTZ_MODULE_ID ? { active: true, version: "3.0.0" } : null },
+      modules: { get: id => id === RUTZ_MODULE_ID ? { active: true, version: "3.0.1" } : null },
       settings: { settings: new Map() }
     },
     Hooks: {
@@ -523,7 +523,7 @@ test("批量应用固定目标和外观快照，不受异步期间面板状态�
   }
 });
 
-test("外观批量应用跳过原生 GLB 与 Rutz Props 图块", async () => {
+test("外观批量应用跳过原生 GLB、平台与 Rutz Props 图块", async () => {
   const updates = [];
   const makeTile = (id, flags = {}) => ({
     id, documentName: "Tile", flags,
@@ -531,6 +531,7 @@ test("外观批量应用跳过原生 GLB 与 Rutz Props 图块", async () => {
   });
   const ordinary = makeTile("ordinary");
   const managed = makeTile("managed", { [MODULE_ID]: { version: 1, enabled: true } });
+  const deck = makeTile("deck", { [RUTZ_MODULE_ID]: { tileMode: "deck" } });
   const nativeGlb = makeTile("native-glb", { [RUTZ_MODULE_ID]: { tileMode: "model", model: "worlds/test/model.glb" } });
   const rutzProp = makeTile("rutz-prop", {
     "rutz-tactics-props": { item: "chest" }, [RUTZ_MODULE_ID]: { tileMode: "flat" }
@@ -542,12 +543,12 @@ test("外观批量应用跳过原生 GLB 与 Rutz Props 图块", async () => {
 
   await withGlobalsAsync({ game }, async () => {
     const result = await applyAppearanceToTileTargets({
-      targets: [ordinary, managed, nativeGlb, rutzProp, rutzPropLite],
+      targets: [ordinary, managed, deck, nativeGlb, rutzProp, rutzPropLite],
       appearance: { height: 1.2, topColor: "#abcdef" },
       enabled: true,
       reapplyRutz: false
     });
-    assert.deepEqual(result, { targetCount: 2, skippedCount: 3, enabled: true, preservedRutzMode: false });
+    assert.deepEqual(result, { targetCount: 2, skippedCount: 4, enabled: true, preservedRutzMode: false });
   });
 
   assert.deepEqual(updates.map(({ id }) => id), ["ordinary", "managed"]);

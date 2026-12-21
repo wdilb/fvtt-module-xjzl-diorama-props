@@ -35,11 +35,20 @@ export function installDioramaMeterUnits(view) {
     };
 
     const cfg = view.cfg;
+    // 英尺场景的“米”是系统显示别名。原生双单位开启时让标尺使用真实单位及换算。
+    const nativeRuler = () => globalThis.game?.settings?.get?.("rutz-diorama", "rulerBoth") === true;
+    if (typeof cfg.altUnits === "function") {
+        const altUnits = cfg.altUnits;
+        replace(cfg, "altUnits", function xjzlAlternateUnits(distance, units) {
+            // 测距无结果时 Rutz 回退到 L.units，不能把显示别名当作真实米制再折算。
+            return units === "米" ? null : altUnits.call(this, distance, units);
+        });
+    }
     if (typeof cfg.measure === "function") {
         const measure = cfg.measure;
         replace(cfg, "measure", function xjzlMeterMeasure(...args) {
             const result = measure.apply(this, args);
-            if (!result || typeof result !== "object") return result;
+            if (!result || typeof result !== "object" || nativeRuler()) return result;
             const next = { ...result };
             if (next.units && FEET_UNITS.has(String(next.units).toLowerCase())) next.units = "米";
             if (typeof next.label === "string") next.label = convertFeetText(next.label);

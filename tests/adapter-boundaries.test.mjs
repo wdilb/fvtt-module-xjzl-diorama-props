@@ -175,6 +175,51 @@ test("背景偏移时预览角点沿用 Rutz 对齐原点，不重复叠加偏�
   });
 });
 
+test("混选时每个立体选框只占一个变换，未加载模型仍用平面轮廓", () => {
+  const { globals, renderer, view, tile } = makePlacementContext();
+  globals.canvas.tiles.controlled = [{ document: { id: "glb" } }, { document: { id: "pending" } }, { document: tile }];
+  const rect = [[0,0], [1,0], [1,1], [0,1], [0,0]];
+  const face = y => rect.map(p => [...p, y]);
+  const marks = [
+    { pts: face(1) }, { pts: face(3) },
+    ...rect.slice(0,4).map(p => ({ pts: [[...p,1], [...p,3]] })),
+    { pts: rect }, { pts: rect.map(([x,z]) => [x+3,z+2]) }
+  ];
+  view.cfg = { tiles: { marks: () => marks } };
+  withGlobals(globals, () => {
+    const [p] = collectPlacements(renderer, view);
+    assert.deepEqual([p.x, p.z, p.preview], [3.5, 2.5, true]);
+    marks.pop();
+    assert.equal(collectPlacements(renderer, view)[0].preview, false);
+  });
+});
+
+test("原生模型粒子优先使用实际包围高度，未加载时按完整占地采样", () => {
+  const { globals, renderer, view, tile } = makePlacementContext();
+  tile.flags[MODULE_ID] = { fx: { kind: "smoke" } };
+  tile.flags[RUTZ_MODULE_ID] = { tileMode: "model", model: "test.glb", show: "3d" };
+  Object.assign(tile, { rotation: 35, elevation: 10 });
+  withGlobals(globals, () => {
+    const effects = [];
+    renderer.models = [{ id: tile.id, src: "test.glb" }];
+    renderer._pickGeo = { models: [{ id: tile.id }] };
+    renderer.modelSpan = id => id === tile.id ? [3.25, 5] : null;
+    collectPlacements(renderer, view, effects);
+    assert.equal(effects[0].baseY, 3.25);
+    renderer.models = [{ id: tile.id, src: "test.glb" }];
+    renderer._pickGeo = { models: [] };
+    collectPlacements(renderer, view, effects);
+    assert.equal(effects[1].baseY, 1, "当前几何不存在时忽略 Rutz 保留的旧 modelSpan");
+    renderer.modelSpan = () => null;
+    renderer.standAt = (...args) => {
+      assert.deepEqual(args.slice(2), [1,1,35]);
+      return 0.75;
+    };
+    collectPlacements(renderer, view, effects);
+    assert.equal(effects[2].baseY, 1.75);
+  });
+});
+
 test("拖动中的选区才进入临时预览批次", () => {
   const { globals, renderer, view, tile } = makePlacementContext();
   globals.canvas.tiles.controlled = [{ document: tile }];
@@ -506,7 +551,7 @@ test("启用与渲染共用 Rutz 版本判断，版本不符时保留原图块",
       compatible: false,
       message: `立体道具仅兼容 rutz-diorama ${SUPPORTED_RUTZ_VERSION}，当前版本为 2.8.2。`
     });
-    await assert.rejects(enableTile(tile), /3\.0\.0.*2\.8\.2.*原图块设置未修改/);
+    await assert.rejects(enableTile(tile), /3\.0\.1.*2\.8\.2.*原图块设置未修改/);
 
     const warnings = [];
     const originalWarn = console.warn;
@@ -516,11 +561,11 @@ test("启用与渲染共用 Rutz 版本判断，版本不符时保留原图块",
     } finally {
       console.warn = originalWarn;
     }
-    assert.match(String(warnings[0]?.[0]), /3\.0\.0.*2\.8\.2/);
+    assert.match(String(warnings[0]?.[0]), /3\.0\.1.*2\.8\.2/);
   });
   assert.equal(updateCalls, 0);
   assert.deepEqual(tile.flags, originalFlags);
-  assert.match(notices[0], /3\.0\.0.*2\.8\.2.*原图块设置未修改/);
+  assert.match(notices[0], /3\.0\.1.*2\.8\.2.*原图块设置未修改/);
 });
 
 test("Rutz 右键配置打开原生 TileConfig，双击事件仍交给图块样式", async () => {
@@ -556,6 +601,11 @@ test("Rutz 右键配置打开原生 TileConfig，双击事件仍交给图块样�
     restoreTileApiPicker();
     assert.equal(api.open, originalOpen, "解除适配器时恢复原来的快捷样式入口");
   });
+});
+
+test("升级到 3.0.1 后不向旧渲染器安装适配器", () => {
+  assert.equal(checkRutzCompatibility({ active: true, version: "3.0.0" }).compatible, false);
+  assert.equal(checkRutzCompatibility({ active: true, version: "3.0.1" }).compatible, true);
 });
 
 test("Rutz 2.8.1 不进入 3.0 道具路径，也不触发 Tile 刷帧", () => {
@@ -690,8 +740,8 @@ test("叠放选择最近的真实箱顶或 GLB 表面，侧壁与地形遮挡时
   withGlobals(globals, () => {
     const [{ x,z }] = collectPlacements(renderer,view);
     renderer._ray = () => ({o:[x,6,z],d:[0,-1,0]});
-    renderer.groundAt = (cx,cz,r) => {
-      assert.deepEqual([cx,cz,r],[x,z,1.2]);
+    renderer.standAt = (cx,cz,w,h,rot) => {
+      assert.deepEqual([cx,cz,w,h,rot],[x,z,1.5,1.2,0]);
       return .25;
     };
     renderer.pickModel = () => ({ x,y:.5,z,up:1 });

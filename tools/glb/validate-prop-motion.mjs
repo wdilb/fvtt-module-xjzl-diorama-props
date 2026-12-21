@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_RUTZ_CORE } from "./rutz-glb-validation.mjs";
+import { collectPlacements } from "../../scripts/props/diorama-adapter.mjs";
 import { PROP_RIGS } from "../../scripts/props/prop-rigs.mjs";
 import { installPropMotion, poseModel } from "../../scripts/props/prop-motion.mjs";
 import { MODULE_ID, RUTZ_MODULE_ID } from "../../scripts/props/props-data.mjs";
@@ -74,3 +75,32 @@ for (const [id,rig] of Object.entries(PROP_RIGS)) {
   assert.equal(renderer._syncGeo,native);
   console.log(id+" 实例隔离、合批刷新、拾取与卸载通过");
 }
+
+// 用同一模型的两个实例验证烟囱口复用正确的合批区间，并跟随原生高度手柄与自由倾斜。
+const bytes = await readFile(new URL("../../resource/presets/smithy.glb", import.meta.url));
+const file = { ...parseGlb(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)), ready: true };
+const src = "modules/" + MODULE_ID + "/resource/presets/smithy.glb";
+const model = { id: "smithy", src, x: 6, z: 9, w: 4, h: 3, rot: 0, tall: 1.5 };
+const renderer = Object.assign(Object.create(DioramaRenderer.prototype), {
+  models: [{ ...model, id: "other", x: 2 }, model], stats: {}, opts: { heightStep: 0.5 },
+  _modelFiles: new Map([[src, file]]), _uploadMesh() {}, cols: 20, rows: 20, topAt: () => 1
+});
+const tile = { id: model.id, x: 400, y: 750, width: 400, height: 300, flags: {
+  [RUTZ_MODULE_ID]: { tileMode: "model", model: src, show: "3d" }, [MODULE_ID]: { fx: { kind: "smoke" } }
+} };
+Object.assign(canvas, { scene: { id: "forge", tiles: [tile] }, dimensions: { size: 100, sceneX: 0, sceneY: 0 }, grid: { isSquare: true } });
+function smokeOrigin() {
+  renderer._buildModels();
+  const effects = [];
+  collectPlacements(renderer, { _historyKey: "forge|" }, effects);
+  return effects[0];
+}
+const upright = smokeOrigin();
+assert.ok(Math.abs(upright.baseY - 5.204) < 1e-5);
+assert.ok(Math.abs(upright.x - 5.108225) < 1e-5);
+model.tilt = [30, 15];
+const tilted = smokeOrigin();
+assert.ok(Math.abs(tilted.z - upright.z) > 0.1);
+const [bottom, top] = renderer.modelSpan(model.id);
+assert.ok(tilted.baseY > bottom && tilted.baseY < top);
+console.log("铁匠铺烟囱高度、自由倾斜和实例定位通过");

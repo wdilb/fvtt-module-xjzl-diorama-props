@@ -557,7 +557,8 @@ function buildDefinitionUid(def, index) {
     return `region:${kind}:${regionId}:${behaviorId}:${type}`;
 }
 
-function buildWeatherLayerFromDef(def, uid, suppressionGrid, { plusActive } = {}) {
+/** 将单个 FXMaster 粒子转换为 Rutz 天气层，区域粒子保留自身范围。 */
+function buildWeatherLayerFromDef(def, uid, particleMask, { plusActive } = {}) {
     const type = String(def.type ?? "");
     const t = type.toLowerCase();
     const kind = resolveWeatherKind(t);
@@ -570,7 +571,7 @@ function buildWeatherLayerFromDef(def, uid, suppressionGrid, { plusActive } = {}
     const regionDoc = def.scope === "region" ? readRegionDoc(def.placeable) : null;
     const area = regionDoc
         ? buildRegionMaskGrid(regionDoc, getDioramaGridMetrics())
-        : (suppressionGrid ?? null);
+        : particleMask(kind);
 
     const layer = {
         uid,
@@ -582,9 +583,15 @@ function buildWeatherLayerFromDef(def, uid, suppressionGrid, { plusActive } = {}
         dir: Number.isFinite(dir) ? (-dir * Math.PI) / 180 : null,
         tint: readOptionColorHex(o.tint),
         wind: t === "snowstorm" ? 2.6 : 1,
+        ...(kind === "snow" ? { snowAmount: t === "snowstorm" ? 1 : 0.55 } : {}),
         area,
         ...resolveFxMasterPictures(t, { plusActive, options: o })
     };
+
+    if (def.scope !== "region" && area && layer.alpha > 0.05) {
+        if (kind === "rain") layer.groundDim = Math.max(0.25, Math.min(1, 0.6 * layer.density));
+        else if (kind === "hail") layer.groundDim = 0.5;
+    }
 
     if (/sakura|blossom|petal/.test(t) && !layer.tint) layer.tint = "#f6b8cf";
     if (/firefl/.test(t) && !layer.tint) layer.tint = "#d8ff7a";
@@ -634,9 +641,16 @@ export function collectDioramaFxMasterState(scene = globalThis.canvas?.scene, op
 
     const { suppressParticles, suppressFilters, suppressWeather } = collectSuppressionRegions(scene);
     const metrics = getDioramaGridMetrics();
-    const particleSuppressionGrid = suppressParticles.length > 0 && metrics
-        ? buildSuppressionMaskGrid(suppressParticles.map(r => r.region), metrics)
-        : null;
+    // 原生 shelter 只处理下落粒子。非降水粒子仍需完整遮罩，FXMaster 专用抑制区域始终生效。
+    const explicitMasks = suppressParticles.filter(r => r.behavior.type !== "suppressWeather");
+    const masks = new Map();
+    /** 按需构建本次收集共用的遮罩，避免为原生降水重复采样。 */
+    function particleMask(kind) {
+        const records = NATIVE_SHELTER_KINDS.has(kind) ? explicitMasks : suppressParticles;
+        if (!records.length || !metrics) return null;
+        if (!masks.has(records)) masks.set(records, buildSuppressionMaskGrid(records.map(r => r.region), metrics));
+        return masks.get(records);
+    }
 
     const stackRaw = scene.getFlag?.(FXMASTER_MOD_ID, "stack") ?? scene.flags?.[FXMASTER_MOD_ID]?.stack;
     const stackOrder = new Map();
@@ -652,6 +666,7 @@ export function collectDioramaFxMasterState(scene = globalThis.canvas?.scene, op
     const filterRegistry = globalThis.CONFIG?.fxmaster?.filterEffects ?? {};
 
     const weatherLayers = [];
+    const globalGround = { kind: "ground", uid: "fxm:ground", snowAmount: 0, wet: 0 };
     const pixiParticles = [];
     const pixiFilters = [];
 
@@ -667,9 +682,15 @@ export function collectDioramaFxMasterState(scene = globalThis.canvas?.scene, op
 
         if (def.kind === "particle") {
             if (hiddenParticles.has(typeLower)) continue;
-            const layer = buildWeatherLayerFromDef(def, `fxm:${uid}`, particleSuppressionGrid, { plusActive });
+            const layer = buildWeatherLayerFromDef(def, `fxm:${uid}`, particleMask, { plusActive });
             if (layer) {
                 weatherLayers.push(layer);
+                if (def.scope !== "region" && layer.alpha > 0.05) {
+                    const density = Math.min(1, layer.density);
+                    if (layer.kind === "snow") globalGround.snowAmount = Math.max(globalGround.snowAmount, layer.snowAmount ?? 0.6 + 0.4 * density);
+                    else if (layer.kind === "rain") globalGround.wet = Math.max(globalGround.wet, layer.wet ?? 0.7 + 0.3 * density);
+                    else if (layer.kind === "hail") globalGround.wet = Math.max(globalGround.wet, layer.wet ?? 0.6);
+                }
             } else if (particleRegistry[type] || options.allowUnregisteredParticles) {
                 pixiParticles.push({
                     uid,
@@ -699,6 +720,8 @@ export function collectDioramaFxMasterState(scene = globalThis.canvas?.scene, op
             });
         }
     }
+
+    if (globalGround.snowAmount > 0 || globalGround.wet > 0) weatherLayers.push(globalGround);
 
     pixiParticles.sort((a, b) => a.stackIndex - b.stackIndex);
     pixiFilters.sort((a, b) => a.stackIndex - b.stackIndex);
@@ -1270,13 +1293,7 @@ class DioramaRegionMaskCache {
 /*  2.5D WeatherOverlay 与 Provider 多开补丁       */
 /* -------------------------------------------- */
 
-function isCoreWeatherLayer(layer) {
-    if (!layer || typeof layer !== "object") return false;
-    if (layer.kind === "look" || layer.kind === "lightning") return false;
-    // `rutz-diorama` 的 `coreWeather` 仅返回 { kind, density, wind, tint: null }，
-    // 而 FXMaster 粒子与雾滤镜必定包含 speed / alpha / scale 字段。
-    return !("speed" in layer) && !("alpha" in layer) && !("scale" in layer);
-}
+const NATIVE_SHELTER_KINDS = new Set(["rain", "snow", "hail", "leaves"]);
 
 function serializeLayerTexturePaths(texList) {
     if (!Array.isArray(texList) || texList.length === 0) return "";
@@ -1307,10 +1324,19 @@ function buildWeatherLayerSig(list) {
         fmt(l.saturate),
         fmt(l.contrast),
         fmt(l.sepia, 0),
-        fmt(l.tintA, 0)
+        fmt(l.tintA, 0),
+        fmt(l.snowAmount, -1), fmt(l.wet, -1), fmt(l.dim, -1), fmt(l.groundDim, -1), l.thunder ? 1 : 0
     ].join(":")).join("|");
 }
 
+/** 经视图入口同步粒子与地表状态，避免直接更新覆盖层后残留积雪。 */
+function refreshViewWeather(view) {
+    const layers = view.cfg.weatherProvider();
+    if (typeof view.setWeather === "function") view.setWeather(layers);
+    else view.weather.set(layers);
+}
+
+/** 保留原生天气状态，按实例分批构建同类粒子，卸载时还原视图入口。 */
 function installWeatherOverlayMultiLayerPatch(view, stateGetter, { canUsePixiFilters = () => true } = {}) {
     const weather = view?.weather;
     const cfg = view?.cfg;
@@ -1320,55 +1346,87 @@ function installWeatherOverlayMultiLayerPatch(view, stateGetter, { canUsePixiFil
 
     const hadOwnSet = Object.prototype.hasOwnProperty.call(weather, "set");
     const origSet = weather.set;
+    const origGroundWish = weather.groundWish;
+    const groundWishDescriptor = Object.getOwnPropertyDescriptor(weather, "groundWish");
     const origProvider = cfg.weatherProvider;
     const partsByUidKey = new Map();
     let lastFullSig = null;
+    let fxmGroundDim = 0;
 
-    cfg.weatherProvider = function xjzlDioramaWeatherProvider() {
+    if (typeof origGroundWish === "function") {
+        weather.groundWish = function xjzlGroundWish() {
+            const wish = origGroundWish.call(this);
+            return fxmGroundDim > 0 ? { ...wish, dim: Math.max(Number(wish?.dim) || 0, fxmGroundDim) } : wish;
+        };
+    }
+
+    /** 常规刷新取 provider，Days 时钟更新则直接传入原生列表，两条路径只合并一次。 */
+    function mergeWeather(baseList) {
         if (!readDioramaWeatherSetting()) return [];
-        const baseList = origProvider.call(this) ?? [];
         const state = stateGetter();
         const usePixiFilters = Boolean(canUsePixiFilters());
         const allowFxMasterFallback = !usePixiFilters && isFxMasterModuleActive() && !isFxMasterDisabledBySetting();
-        const metrics = getDioramaGridMetrics();
-        const weatherSupGrid = state.suppressWeather.length > 0 && metrics
-            ? buildSuppressionMaskGrid(state.suppressWeather.map(r => r.region), metrics)
-            : null;
 
         const out = [];
+        let ground = null;
         let rutzFallbackIdx = 0;
         for (const item of baseList) {
+            if (!item?.kind) continue;
+            if (item.kind === "ground") {
+                ground = {
+                    kind: "ground",
+                    snowAmount: Math.max(ground?.snowAmount ?? 0, Number(item.snowAmount) || 0),
+                    wet: Math.max(ground?.wet ?? 0, Number(item.wet) || 0)
+                };
+                continue;
+            }
             // Rutz 原生雾效滤镜带 speed 且无 alpha，雾粒子则同时带 alpha
             const isNativeFogFilter = item?.kind === "fog" && "speed" in item && !("alpha" in item);
             // PIXI 桥接初始化失败且 FXMaster 总开关未禁用时，保留 Rutz 原生 look / lightning / fog 降级滤镜
-            if (allowFxMasterFallback && (item?.kind === "look" || item?.kind === "lightning" || isNativeFogFilter)) {
-                out.push({ ...item, uid: `rutz:${item.kind}:${rutzFallbackIdx++}` });
+            if (item.kind === "look" || item.kind === "lightning" || isNativeFogFilter) {
+                if (allowFxMasterFallback) out.push({ ...item, uid: `rutz:${item.kind}:${rutzFallbackIdx++}` });
                 continue;
             }
-            if (!isCoreWeatherLayer(item)) continue;
+            // 3.0.1 的 FXMaster 粒子带 scale。原生暴风雪和 Days 天气也有速度、透明度。
+            if ("scale" in item) continue;
+            // 原生降水由 Rutz 的 shelter 遮蔽。再写入 area 会让 groundWish 跳过全局积雪和湿润。
             out.push({
                 ...item,
                 uid: `core:${item.kind}`,
-                area: item.area ?? weatherSupGrid ?? null
+                area: item.area ?? (item.kind !== "ground" && !NATIVE_SHELTER_KINDS.has(item.kind) && state.suppressWeather.length
+                    ? buildSuppressionMaskGrid(state.suppressWeather.map(r => r.region), getDioramaGridMetrics())
+                    : null)
             });
         }
         for (const layer of state.weatherLayers) {
-            out.push(layer);
+            if (layer.kind === "ground") {
+                ground = {
+                    kind: "ground",
+                    snowAmount: Math.max(ground?.snowAmount ?? 0, Number(layer.snowAmount) || 0),
+                    wet: Math.max(ground?.wet ?? 0, Number(layer.wet) || 0)
+                };
+            } else out.push(layer);
         }
+        if (ground) out.push({ ...ground, uid: "merged:ground" });
         return out;
+    }
+
+    cfg.weatherProvider = function xjzlDioramaWeatherProvider() {
+        return mergeWeather(origProvider.call(this) ?? []);
     };
 
     weather.set = function xjzlDioramaWeatherSet(list) {
-        const items = Array.isArray(list) ? list : [];
+        const layers = Array.isArray(list) ? list : [];
+        const items = !layers.length || !layers[0]?.uid ? mergeWeather(layers) : layers;
         const fullSig = buildWeatherLayerSig(items);
         if (fullSig === lastFullSig) return;
-        lastFullSig = fullSig;
+        fxmGroundDim = items.reduce((value, item) => Math.max(value, Number(item?.groundDim) || 0), 0);
 
         const particles = [];
         const globals = [];
         for (const item of items) {
             if (!item || typeof item !== "object") continue;
-            if (item.kind === "look" || item.kind === "lightning") globals.push(item);
+            if (item.kind === "look" || item.kind === "lightning" || item.kind === "ground") globals.push(item);
             else particles.push(item);
         }
 
@@ -1434,6 +1492,7 @@ function installWeatherOverlayMultiLayerPatch(view, stateGetter, { canUsePixiFil
         this.look = finalLook;
         this.bolt = finalBolt;
         this.sig = fullSig;
+        lastFullSig = fullSig;
 
         const state = stateGetter();
         if (canUsePixiFilters() && state.pixiFilters.length > 0) {
@@ -1444,7 +1503,7 @@ function installWeatherOverlayMultiLayerPatch(view, stateGetter, { canUsePixiFil
 
     // 立即按新 provider 刷新一次
     try {
-        weather.set(cfg.weatherProvider());
+        refreshViewWeather(view);
     } catch (err) {
         console.warn("XJZL | 初始化 2.5D 多粒子天气同步失败：", err);
     }
@@ -1453,10 +1512,14 @@ function installWeatherOverlayMultiLayerPatch(view, stateGetter, { canUsePixiFil
         cfg.weatherProvider = origProvider;
         if (hadOwnSet) weather.set = origSet;
         else delete weather.set;
+        if (weather.groundWish !== origGroundWish) {
+            if (groundWishDescriptor) Object.defineProperty(weather, "groundWish", groundWishDescriptor);
+            else delete weather.groundWish;
+        }
         weather.sig = null;
         partsByUidKey.clear();
         try {
-            weather.set(origProvider.call(cfg));
+            refreshViewWeather(view);
         } catch (err) {
             console.debug("XJZL | 卸载天气补丁后重算天气跳过：", err);
         }
@@ -2969,7 +3032,7 @@ export function installDioramaFxMasterBridge(view, isActive = () => true) {
         pixiBridge.updateState(latestState);
         if (view.weather && typeof view.weather.set === "function" && typeof view.cfg?.weatherProvider === "function") {
             try {
-                view.weather.set(view.cfg.weatherProvider());
+                refreshViewWeather(view);
             } catch (err) {
                 console.debug("XJZL | 同步 2.5D 天气层跳过：", err);
             }

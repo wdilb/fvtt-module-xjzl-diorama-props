@@ -5,6 +5,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { installDioramaMeterUnits } from "../scripts/diorama/diorama-units.mjs";
 import {
     cancelDioramaRightClickDrag,
     floatDioramaText,
@@ -50,7 +51,7 @@ function withGlobals(overrides, fn) {
 function withActiveDioramaView(view, fn) {
     return withGlobals({
         canvas: { ready: true, scene: { id: "scene-test", regions: [] } },
-        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null } }
+        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null } }
     }, fn);
 }
 
@@ -101,7 +102,7 @@ test("入口先于 Rutz active 标记运行时 ready 会重新接入视图接口
         },
         invoke: () => ({ status: "unhandled" })
     };
-    const rutzModule = { active: false, version: "3.0.0" };
+    const rutzModule = { active: false, version: "3.0.1" };
     const compat = await import("../scripts/diorama/diorama-compat.mjs?late-active-test");
 
     await withGlobalsAsync({
@@ -144,7 +145,7 @@ test("2.5D 只有当前 Rutz 场景与楼层地图就绪时才接管视图", () 
     const view = { paused: false, _historyKey: "scene-old|" };
     withGlobals({
         canvas: { ready: true, scene: { id: "scene-current", levels: [{ id: "level-1" }, { id: "level-2" }] }, level: { id: "level-2" } },
-        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null } }
+        game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null } }
     }, () => {
         assert.equal(isDioramaOpen(), false, "旧场景的异步地图不得接管拾取和投影");
         view._historyKey = "scene-current|level-2";
@@ -253,7 +254,7 @@ test("syncMovementPathPreviewResult 与 measureMovementPath 2.5D 预览同步", 
         CONST: { GRID_DIAGONALS: { EQUIDISTANT: 1, APPROXIMATE: 2 } },
         canvas: { ready: true, scene: { id: "scene-1", regions: [] }, grid: { diagonals: 1 } },
         game: {
-            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: apiState } : null) },
+            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.1", api: apiState } : null) },
             settings: { get: (_s, k) => k === "customDistanceRule" && distanceRule.enabled }
         }
     }, () => {
@@ -376,7 +377,7 @@ test("屏幕包围框、射线拾取、颜色规范化与飘字转发", () => {
 
     withGlobals({
         canvas: { ready: true, scene: { id: "scene-1", regions: [] } },
-        game: { modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view: mockView } } : null) } }
+        game: { modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view: mockView } } : null) } }
     }, () => {
         // 1. 射线拾取
         assert.equal(pickDioramaToken(300, 250, [tokenA, tokenB]), tokenA);
@@ -623,7 +624,7 @@ test("3D 立牌受击动作与剪影高亮：不偏移地面圆环、不污染�
         withGlobals({
             canvas: { ready: true, scene: { id: "scene-1", regions: [] } },
             game: {
-                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) }
+                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null) }
             }
         }, () => {
             assert.equal(renderer.needsFrame(), false);
@@ -712,7 +713,7 @@ test("setEffects 3D 竖立受击特效注入与状态过滤校验", () => {
             },
             game: {
                 user: { isGM: true },
-                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) }
+                modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null) }
             }
         }, () => {
             // 1. 保留原有 Sequencer 特效且不污染输入数组（不再注入 mode: "area" 光环）
@@ -815,7 +816,7 @@ test("setHighlights 光环高亮保留清晰铺色与边缘墙过滤：重叠模
         },
         game: {
             user: { isGM: true },
-            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) }
+            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null) }
         }
     }, () => {
         // 1. 普通战术视图：纯光环格规范为 134（清晰铺色），重叠模板格保留 153，且仅移除纯光环锯齿墙边
@@ -997,7 +998,7 @@ test("_drawAreaEdges 3D 真气焰冠与上浮余烬：双层四 Pass 剔除、UV
             xjzl: { api: { viewAdapter: { version: 1, registerProvider() {}, data: {
                 getAuraVisual: () => ({ radius: 1, rPx: 150, tint: 0x40d0c0 })
             } } } },
-            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null) },
+            modules: { get: id => (id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null) },
             settings: { get: (_ns, key) => (key === "auraParticles" ? particlesEnabled : false) }
         }
     }, () => {
@@ -1107,7 +1108,7 @@ test("Renderer 实例补丁兼容既有包装的两种安装顺序并支持暂�
         view.renderer = renderer;
         const globals = {
             canvas: { ready: true, scene: { id: "scene-1", regions: [] } },
-            game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null } }
+            game: { modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null } }
         };
         withGlobals(globals, () => {
             assert.equal(installDioramaRendererFxPatch(renderer), true);
@@ -1192,7 +1193,7 @@ test("非侠界之旅系统的通用 Rutz 生命周期安装、热切换并恢�
         cfg: {},
         renderer
     };
-    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    const rutz = { active: true, version: "3.0.1", api: { isOpen: true, view } };
     const settings = {
         settings: new Map(),
         register(namespace, key, definition) {
@@ -1287,7 +1288,7 @@ test("旧系统持有 FXMaster 设置时仍尊重已保存的光色关闭偏好"
     const gainLocation = {};
     const renderer = { gl, pTerrain: { u: { u_lmTint: tintLocation, u_lmGain: gainLocation } }, render() {} };
     const view = { paused: false, _historyKey: "scene-legacy|", _down() {}, cfg: {}, renderer };
-    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    const rutz = { active: true, version: "3.0.1", api: { isOpen: true, view } };
     const clientValues = new Map([[
         "xjzl-diorama-props.dioramaOriginalLightColor", JSON.stringify(false)
     ]]);
@@ -1394,7 +1395,7 @@ test("视图接口和 Rutz API 晚到时安装单套处理器，并在视图关�
     const originalRendererPick = view.renderer.pick;
     const originalRendererLayout = view.renderer._standeeLayout;
     const originalRendererRender = view.renderer.render;
-    const rutzModule = { active: true, version: "3.0.0", api: null };
+    const rutzModule = { active: true, version: "3.0.1", api: null };
     const settings = {
         settings: new Map(),
         storage: {
@@ -1532,7 +1533,7 @@ test("地图刚就绪时热启 FXMaster 滤镜不会因同步 render 重复安�
         renderer
     };
     const scene = { id: "scene-1", flags: { fxmaster: {} }, regions: [] };
-    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    const rutz = { active: true, version: "3.0.1", api: { isOpen: true, view } };
     let bridgeEnabled = false;
     const registeredSettings = new Map();
     const settings = {
@@ -1673,7 +1674,7 @@ test("独立 FXMaster 在 Rutz 首帧地图迟到后安装桥接", async () => {
             flatTokens: true
         }
     };
-    const rutz = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+    const rutz = { active: true, version: "3.0.1", api: { isOpen: true, view } };
     const settings = { settings: new Map(), storage: { get: () => null } };
     const document = {
         createElement: () => ({ className: "", style: {}, setAttribute() {}, remove() {}, getContext: () => null })
@@ -1729,7 +1730,7 @@ test("旧系统仍持有 FXMaster 设置时只注册本模组光色开关", asyn
     withGlobals({
         game: {
             system: { id: "xjzl-system" },
-            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
             settings: {
                 settings: new Map([["xjzl-system.dioramaFxMasterBridge", {}]]),
                 register: (...args) => registrations.push(args)
@@ -1773,7 +1774,7 @@ test("关闭光环动态特效时帧判断先检查开关，不遍历 Region", (
     withGlobals({
         canvas: { ready: true, scene: { id: "scene-test", regions } },
         game: {
-            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+            modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
             settings: {
                 settings: new Map([
                     ["xjzl-system.auraParticles", {}],
@@ -1787,5 +1788,24 @@ test("关闭光环动态特效时帧判断先检查开关，不遍历 Region", (
         assert.equal(renderer.needsFrame(), false);
         assert.equal(regionIterations, 0, "关闭动态效果时不得先扫描场景 Region");
         restoreDioramaRendererFxPatch(renderer);
+    });
+});
+
+test("英尺场景保留系统数值，双单位标尺热切换使用真实单位，卸载还原", () => {
+    let both = false;
+    const measure = () => ({ distance: 10, units: "ft", label: "10 ft" });
+    const altUnits = (d, u) => both && u === "ft" ? "3 m" : "33 ft";
+    const view = { cfg: { measure, altUnits }, L: { units: "ft" } };
+    withGlobals({ canvas: { scene: { grid: { units: "ft" } } }, game: { settings: { get: () => both } } }, () => {
+        const restore = installDioramaMeterUnits(view);
+        assert.deepEqual(view.cfg.measure(), { distance: 10, units: "米", label: "10 米" });
+        both = true;
+        assert.deepEqual(view.cfg.measure(), measure());
+        assert.equal(view.cfg.altUnits(10, "ft"), "3 m");
+        assert.equal(view.cfg.altUnits(10, view.L.units), null);
+        restore();
+        assert.equal(view.cfg.measure, measure);
+        assert.equal(view.cfg.altUnits, altUnits);
+        assert.equal(view.L.units, "ft");
     });
 });

@@ -23,7 +23,7 @@ assert(Math.abs(box.min[1]) <= 0.00002 && Math.abs(box.min[2] + 0.73) <= 0.00002
   && Math.abs(box.max[2] - 0.73) <= 0.00002, "模型底面或深向中心不符。");
 
 console.log(JSON.stringify({
-  parser: "Rutz 3.0.0 parseGlb()",
+  parser: "Rutz parseGlb()",
   parts: parts.map(({ name, idx, image }) => ({ name, triangles: idx.length / 3, embeddedImage: image.startsWith("blob:") })),
   box,
   dimensions

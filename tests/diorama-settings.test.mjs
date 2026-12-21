@@ -6,7 +6,7 @@ function withGame(settings, fn) {
   const previous = globalThis.game;
   globalThis.game = {
     system: { id: "xjzl-system" },
-    modules: { get: id => ({ active: id === "rutz-diorama" || id === "fxmaster", version: id === "rutz-diorama" ? "3.0.0" : undefined }) },
+    modules: { get: id => ({ active: id === "rutz-diorama" || id === "fxmaster", version: id === "rutz-diorama" ? "3.0.1" : undefined }) },
     settings
   };
   try {

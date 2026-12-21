@@ -89,7 +89,7 @@ for (const spec of ASSETS) {
 
   console.log(JSON.stringify({
     asset: spec.id,
-    parser: "Rutz 3.0.0 parseGlb()",
+    parser: "Rutz parseGlb()",
     triangles: parts.reduce((sum, part) => sum + part.idx.length / 3, 0),
     parts: parts.map(({ name, idx, image }) => ({ name, triangles: idx.length / 3, embeddedImage: image?.startsWith("blob:") ?? false })),
     box,

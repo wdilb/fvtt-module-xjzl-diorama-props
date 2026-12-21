@@ -1258,9 +1258,9 @@ function resolveCustomIdleForRendererToken(t) {
   if (!doc) return null;
   const idle = resolveIdlePlaybackForDoc(doc);
   if (!hasCustomIdlePlayback(idle, src)) return null;
-  // 若 Rutz 当前正在展示另一张独立配置的「选中立绘(active)」，不误套用主待机的裁剪参数
+  // 待机裁剪只属于主立绘。选中立绘和手动切换的其他外观由 Rutz 按各自的帧配置播放。
   const { standingSrc, activeSrc } = resolveRutzStandingMedia(doc);
-  if (activeSrc && activeSrc !== standingSrc && src === activeSrc) return null;
+  if (src !== standingSrc && (standingSrc || src === activeSrc)) return null;
   return { doc, idle, isVideo: isVideoActionSrc(src), src };
 }
 

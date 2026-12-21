@@ -371,14 +371,25 @@ function transientTileTransforms(view) {
   }
   if (!Array.isArray(marks)) return new Map();
 
+  // marks() 按选中顺序返回轮廓。已加载的模型额外带顶面及四条立边，只有底面用于还原平面变换。
+  const outlines = [];
+  for (let i = 0; i < marks.length; i++) {
+    const points = marks[i]?.pts;
+    if (!Array.isArray(points) || (points.length !== 4 && points.length !== 5)) return new Map();
+    outlines.push(points);
+    if (points[0]?.length === 3) {
+      if (marks[i+1]?.pts?.length !== 5 || marks[i+5]?.pts?.length !== 2) return new Map();
+      i += 5;
+    }
+  }
+  if (outlines.length !== selected.length) return new Map();
+
   const transforms = new Map();
-  // Rutz 3.0.0 的 marks() 与 pickedTiles() 使用相同的 controlled 顺序，标记本身不包含 Tile ID。
-  for (let index = 0; index < Math.min(selected.length, marks.length); index++) {
+  for (let index = 0; index < selected.length; index++) {
     const tile = selected[index].document;
-    const points = marks[index]?.pts?.slice(0, 4);
-    if (!Array.isArray(points) || points.length !== 4 || points.some((point) => !Number.isFinite(point?.[0]) || !Number.isFinite(point?.[1]))) continue;
+    const normalized = outlines[index].slice(0, 4);
+    if (normalized.some(point => !Number.isFinite(point?.[0]) || !Number.isFinite(point?.[1]))) continue;
     // marks() 已按 Rutz gridFrame 的对齐原点换算成格坐标；不可再叠加背景偏移。
-    const normalized = points;
     const centerPx = tileCenter(tile);
     const angle = Number(tile.rotation ?? 0) * Math.PI / 180;
     const halfWidth = Math.abs(Number(tile.width)) / 2;
@@ -406,6 +417,45 @@ function transientTileTransforms(view) {
     });
   }
   return transforms;
+}
+
+const chimneyCorners = new WeakMap();
+
+/** 从铁匠铺木构顶面找到烟囱口四角，复用原生拾取网格已完成的倾斜和拉伸变换。 */
+function modelChimneyAnchor(renderer, tile, anchor) {
+  const source = chimneyAnchor(anchor);
+  const pick = renderer._pickGeo;
+  const model = pick?.models?.find(m => m.id === tile.id);
+  const part = renderer._modelFiles?.get(tile.flags[RUTZ_MODULE_ID].model)?.parts?.[0];
+  const range = model?.parts?.[0];
+  if (!part || part.name !== "木构" || !range || range[1] !== part.idx.length) return source;
+
+  // 同一角点可能有多个法线和索引，只按位置取一次。缓存局部索引，实例合批重建后重新读取世界坐标。
+  let corners = chimneyCorners.get(part);
+  if (!corners) {
+    const unique = new Map();
+    let top = -Infinity;
+    for (let i = 0; i < part.idx.length; i++) {
+      const offset = part.idx[i] * 3;
+      const y = part.pos[offset + 1];
+      if (y < top) continue;
+      if (y > top) unique.clear();
+      top = y;
+      unique.set([part.pos[offset], part.pos[offset + 2]].join(), i);
+    }
+    corners = [...unique.values()];
+    chimneyCorners.set(part, corners);
+  }
+  if (corners.length !== 4) return source;
+  let x = 0, y = 0, z = 0;
+  for (const i of corners) {
+    const offset = pick.idx[range[0] + i] * 3;
+    x += pick.pos[offset];
+    y += pick.pos[offset + 1];
+    z += pick.pos[offset + 2];
+  }
+  if (!Number.isFinite(x+y+z)) return source;
+  return { ...source, x: x/4, baseY: y/4, z: z/4 };
 }
 
 /** 按当前楼层收集道具和可选发射器。只有绘制阶段传入虚影，拾取路径只读取实体。 */
@@ -491,15 +541,25 @@ export function collectPlacements(renderer, view, effects = null, poses = null, 
     if (marker && visible) markers.push(placement);
     if (visibleFx && visible) {
       const anchor = { ...placement, alpha: placement.alpha * (tile.hidden ? .5 : 1) };
-      if (!appearance && native?.tileMode === "model" && renderer.groundAt) {
-        anchor.baseY = (native.freeHeight ? (renderer.opts.floorLevel ?? 1)*heightStep
-          : renderer.groundAt(x,z,Math.max(.5,Math.min(width,depth)))) + Math.max(0,elevationDelta);
+      if (!appearance && native?.tileMode === "model") {
+        // 原生包围高度已包含倾斜、平台下沉和拖动变换。首帧尚未生成网格时按实际占地采样。
+        const activeModel = renderer.models?.some(model => model.id === tile.id && model.src === native.model)
+          && renderer._pickGeo?.models?.some(model => model.id === tile.id);
+        const span = activeModel ? renderer.modelSpan?.(tile.id) : null;
+        if (Number.isFinite(span?.[0]) && renderer.opts?.models !== "off") {
+          anchor.baseY = span[0];
+          if (fx?.cherry && span[1] > span[0]) anchor.height = span[1] - span[0];
+        } else {
+          const floor = native.freeHeight || native.walk > 0 ? (renderer.opts.floorLevel ?? 1)*heightStep
+            : renderer.standAt?.(x, z, width, depth, rotation) ?? ground;
+          anchor.baseY = floor + Math.max(0, elevationDelta);
+        }
       }
       if (pose?.target === "lit" && renderer.opts?.models !== "off") effects.push({ ...anchor, fx:{
         kind:"sparks", height:.43*width, offset:.74*width, color:"#ffc966", density:36, wind:.2, speed:.35
       } });
       if (fx && (!fx.chimney || renderer.opts?.models !== "off")) {
-        const source = fx.chimney ? chimneyAnchor(anchor) : anchor;
+        const source = fx.chimney ? modelChimneyAnchor(renderer, tile, anchor) : anchor;
         if (!fx.chimney || !vision?.active || renderer.visAt?.(source.x, source.z) >= .35) {
           effects.push({ ...source, fx });
         }
@@ -904,7 +964,7 @@ export function pickPropSurface(view, event, preset) {
   const pixel = (origin, value) => (Math.floor(origin / size + 1e-6) + value) * size;
   // 原生模型按占地采样地形，程序化道具和独立粒子按中心格采样。
   const dims = preset.glbAsset?.dimensions;
-  const base = dims ? renderer.groundAt(x,z,Math.max(.5, Math.min(dims.width,dims.depth))) : renderer.topAt(x,z);
+  const base = dims ? renderer.standAt?.(x, z, dims.width, dims.depth, 0) : renderer.topAt(x,z);
   const lift = (y-base) / renderer.opts.heightStep * (renderer.opts.ftPerLevel || 5);
   if (!Number.isFinite(lift) || lift < -.01) return null;
   return { x:pixel(sceneX,x), y:pixel(sceneY,z), liftFt:Math.max(0,Math.round(lift*100)/100) };
@@ -913,7 +973,7 @@ export function pickPropSurface(view, event, preset) {
 function installRayPicker(view, state) {
   const renderer = view.renderer;
   if (typeof renderer.pick !== "function" || typeof renderer._ray !== "function" || typeof renderer._pickCell !== "function") {
-    warnOnce("rutz-pick-interface", "Rutz 3.0.0 图块拾取接口不完整，立体道具绘制可用，但立体命中接入已停用。", null);
+    warnOnce("rutz-pick-interface", "Rutz 3.0.1 图块拾取接口不完整，立体道具绘制可用，但立体命中接入已停用。", null);
     return false;
   }
   state.getPickMesh = (placement) => {
@@ -1446,7 +1506,7 @@ function syncShadowCasters(renderer, state, placements) {
   state.shadowSignature = signature;
 }
 
-/** 经 Rutz 3.0.0 的光源与深度入口共享原生投影图，接口有误时保留普通道具绘制。 */
+/** 经 Rutz 3.0.1 的光源与深度入口共享原生投影图，接口有误时保留普通道具绘制。 */
 function installShadowHooks(renderer, state, view) {
   if (typeof renderer._light !== "function" || typeof renderer._drawStandees !== "function"
     || !renderer.shadowFbo || !renderer.shadowTex || !Number.isFinite(renderer.shadowVersion)) return;
@@ -1557,7 +1617,7 @@ export function installDioramaAdapter(view) {
     return true;
   }
   if (typeof renderer._drawAreas !== "function" || typeof renderer._standeeLayout !== "function" || typeof renderer.topAt !== "function" || typeof renderer.destroy !== "function" || !renderer.gl || !renderer.canvas) {
-    warnOnce("rutz-interface", "Rutz 3.0.0 私有绘制接口不完整，立体道具绘制已停用。");
+    warnOnce("rutz-interface", "Rutz 3.0.1 私有绘制接口不完整，立体道具绘制已停用。");
     return false;
   }
 

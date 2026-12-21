@@ -521,7 +521,7 @@ test("绝招接管判定、camLock 避让与用户交互不强拉回", () => {
     canvas: { ready: true, scene, regions: [], dimensions: { size: 100, sceneX: 0, sceneY: 0 } },
     game: {
       user: { isGM: true },
-      modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+      modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
       settings: {
         settings: settingsMap,
         get: (_ns, k) => k === "dioramaActionSprites" ? actionSpritesEnabled : true
@@ -618,7 +618,7 @@ test("Renderer 布局补丁与受击动作优先级兼容", () => {
     canvas: { ready: true, scene, regions: [] },
     game: {
       user: { isGM: true },
-      modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+      modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
       settings: { settings: settingsMap, get: () => true }
     }
   }, () => {
@@ -772,7 +772,7 @@ test("绝招回退（倒地/跨楼层/首次与历史加载失败）与连续绝
   globalThis.canvas = { ready: true, scene, regions: [], tokens: { placeables: [tokA, tokB, tokFailFirst] } };
   globalThis.game = {
     user: { isGM: true },
-    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
     settings: { settings: settingsMap, get: () => true }
   };
   globalThis.setTimeout = (fn, ms) => {
@@ -2101,7 +2101,7 @@ test("视频起止裁剪与倍速播放：预热停驻起点、到点截断切�
   globalThis.canvas = { ready: true, scene: { id: "scene-clip-sheet" }, regions: [], tokens: { placeables: [atkToken] } };
   globalThis.game = {
     user: { isGM: true },
-    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
     settings: { settings: new Map([[`${MODULE_ID}.dioramaActionSprites`, {}]]), get: () => true }
   };
 
@@ -2649,7 +2649,7 @@ test("原始动态待机立牌：规范化、继承解析与防双份解码裁�
   globalThis.game = {
     user: { isGM: true },
     actors: actorMap,
-    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
     settings: { settings: new Map([[`${MODULE_ID}.dioramaActionSprites`, {}]]), get: () => true }
   };
 
@@ -2698,6 +2698,10 @@ test("原始动态待机立牌：规范化、继承解析与防双份解码裁�
     const activeLayout = [{ t: renderer.tokens[0], rec: { tex: "rutz-active-tex", w: 1, h: 1, ready: true }, uv: [...rutzCustomUv], w: 0.9, h: 1.5, hDraw: 1.5, fall: 0, flip: 1, base: [1, 1, 1] }];
     applyActionSpritesToStandeeLayout(renderer, activeLayout, renderer.cam, 400);
     assert.equal(activeLayout[0].rec.tex, "rutz-active-tex");
+    renderer.tokens[0].src = "alternate-face.webm";
+    applyActionSpritesToStandeeLayout(renderer, activeLayout, renderer.cam, 450);
+    assert.equal(activeLayout[0].rec.tex, "rutz-active-tex", "切换外观时不套用主立绘裁剪");
+    assert.equal(holdCustomIdleStandeeTokens(renderer)?.some(h => h.token === renderer.tokens[0]) ?? false, false);
     renderer.tokens[0].src = "idle-4s.webm";
 
     // pauseVideos 联动暂停待机视频
@@ -3135,7 +3139,7 @@ test("审阅回归：默认前冲/未就绪/到点结束保持待机裁切，预
   };
   globalThis.game = {
     user: { isGM: true },
-    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.0", api: { isOpen: true, view } } : null },
+    modules: { get: id => id === "rutz-diorama" ? { active: true, version: "3.0.1", api: { isOpen: true, view } } : null },
     settings: { settings: new Map([[`${MODULE_ID}.dioramaActionSprites`, {}]]), get: () => true }
   };
 
@@ -4917,7 +4921,7 @@ test("attackOnDamage 开关：出招跳过攻击槽，直接伤害时 450ms AOE 
     [`${MODULE_ID}.dioramaDefaultAttackLunge`, {}],
     [`${MODULE_ID}.dioramaHitEffects`, {}]
   ]);
-  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const rutzMod = { active: true, version: "3.0.1", api: { isOpen: true, view } };
 
   performance.now = () => nowMs;
   try {
@@ -5242,7 +5246,7 @@ test("绝招目标位 3D 特效（upright 偏航矫正 / ground / 雪碧图 / �
   };
   const target2 = { id: "tok-t2", center: { x: 2400, y: 2600 }, visible: true, renderable: true, document: { id: "tok-t2" } };
   const settingsMap = new Map([[`${MODULE_ID}.dioramaActionSprites`, {}]]);
-  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const rutzMod = { active: true, version: "3.0.1", api: { isOpen: true, view } };
   const flushDueTimers = targetTime => {
     for (const [id, entry] of [...scheduled]) {
       if (entry.runAt <= targetTime) {
@@ -5734,7 +5738,7 @@ test("审阅回归：目标隐藏/离场停绘、关受击保留出招、素材�
     { t: { id: "tok-t-p2", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
   ];
 
-  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const rutzMod = { active: true, version: "3.0.1", api: { isOpen: true, view } };
   const settingsMap = new Map([
     [`${MODULE_ID}.dioramaActionSprites`, {}],
     [`${MODULE_ID}.dioramaHitEffects`, {}]
@@ -6072,7 +6076,7 @@ test("二轮审阅回归：系统受击开关联动、绝招连发清理阶段�
     { t: { id: "tok-t-r2", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
   ];
 
-  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const rutzMod = { active: true, version: "3.0.1", api: { isOpen: true, view } };
   const settingsMap = new Map([
     [`${MODULE_ID}.dioramaActionSprites`, {}],
     [`${MODULE_ID}.dioramaHitEffects`, {}],
@@ -6376,7 +6380,7 @@ test("三轮复审回归：目标短视频待确认开播不提前到期、玩�
     { t: { id: "tok-t-r3", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
   ];
 
-  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const rutzMod = { active: true, version: "3.0.1", api: { isOpen: true, view } };
   const settingsMap = new Map([
     [`${MODULE_ID}.dioramaActionSprites`, {}],
     [`${MODULE_ID}.dioramaHitEffects`, {}]
@@ -6733,7 +6737,7 @@ test("四轮复审回归：动作中途按F保留翻转、绝招俯视退出清�
     { t: { id: "tok-t-r4", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
   ];
 
-  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const rutzMod = { active: true, version: "3.0.1", api: { isOpen: true, view } };
   const settingsMap = new Map([
     [`${MODULE_ID}.dioramaActionSprites`, {}],
     [`${MODULE_ID}.dioramaHitEffects`, {}]
@@ -7038,7 +7042,7 @@ test("五轮复审回归：俯视插值期间立即拦截与收尾、同场景�
     { t: { id: "tok-t-r5", facing: -1 }, base: [12, 0, 12, 0], w: 1, h: 1.5, hDraw: 1.5 }
   ];
 
-  const rutzMod = { active: true, version: "3.0.0", api: { isOpen: true, view } };
+  const rutzMod = { active: true, version: "3.0.1", api: { isOpen: true, view } };
   const settingsMap = new Map([
     [`${MODULE_ID}.dioramaActionSprites`, {}],
     [`${MODULE_ID}.dioramaHitEffects`, {}]

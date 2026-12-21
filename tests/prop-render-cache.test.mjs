@@ -117,7 +117,7 @@ test("静态材质只上传脏批次，房屋拾取复用当前变换的网格",
     },
     game: {
       user: { isGM: true },
-      modules: new Map([[RUTZ_MODULE_ID, { active: true, version: "3.0.0", api: { view } }]])
+      modules: new Map([[RUTZ_MODULE_ID, { active: true, version: "3.0.1", api: { view } }]])
     },
     Image: class { set src(value) { this.source = value; } }
   };
