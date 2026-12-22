@@ -11,7 +11,7 @@ import {
   rockClusterParts
 } from "./prop-geometry.mjs";
 import { checkRutzCompatibility, isHouseShape, isTreeShape, MODULE_ID, RUTZ_MODULE_ID, readAppearance } from "./props-data.mjs";
-import { closePropBrowser, openPropBrowser, placementGhostTile } from "./prop-browser.mjs";
+import { closePropBrowser, openPropBrowser, placementGhostTile, previewMenuModels, tileMenuPreview } from "./prop-browser.mjs";
 import { visionMode } from "../diorama/diorama-view-state.mjs";
 
 const VERTEX_STRIDE = 11 * Float32Array.BYTES_PER_ELEMENT;
@@ -506,10 +506,12 @@ export function collectPlacements(renderer, view, effects = null, poses = null, 
     if (!Number.isFinite(alpha) || alpha <= 0.02 || !tileIsOnViewedLevel(tile, levelId)) continue;
     if (native?.show !== "3d" && canvas.tiles?.get?.(tile.id)?.visible === false) continue;
 
+    const edit = tileMenuPreview(tile.id);
+    if (edit?.hidden && native?.tileMode === "model") continue;
     const preview = previewTransforms.get(tile.id);
     const widthPx = Number(tile.width), depthPx = Number(tile.height);
-    const width = preview?.width ?? Math.abs(widthPx) / size;
-    const depth = preview?.depth ?? Math.abs(depthPx) / size;
+    const width = preview?.width ?? edit?.width ?? Math.abs(widthPx) / size;
+    const depth = preview?.depth ?? edit?.height ?? Math.abs(depthPx) / size;
     if (!(Number.isFinite(width) && Number.isFinite(depth) && width > 0 && depth > 0 && Number.isFinite(heightStep) && heightStep > 0)) continue;
     const center = preview ?? tileCenter(tile);
     const x = preview ? preview.x : (center.x - originX) / size;
@@ -518,7 +520,7 @@ export function collectPlacements(renderer, view, effects = null, poses = null, 
     if (!Number.isFinite(ground) || x < 0 || z < 0 || x >= renderer.cols || z >= renderer.rows) continue;
 
     const elevation = Number(tile.elevation ?? 0);
-    const rotation = Number(preview?.rotation ?? tile.rotation ?? 0);
+    const rotation = Number(preview?.rotation ?? edit?.rotation ?? tile.rotation ?? 0);
     if (!Number.isFinite(elevation) || !Number.isFinite(rotation)) continue;
     const elevationDelta = (elevation - currentFloor) / feetPerLevel * heightStep;
     const placement = {
@@ -532,7 +534,7 @@ export function collectPlacements(renderer, view, effects = null, poses = null, 
       height: appearance?.height ?? (fx?.cherry ? 2.65*Math.sqrt(width*depth/(2.8*2.4)) : 0),
       groundY: ground,
       baseY: ground + elevationDelta,
-      preview: Boolean(preview) || tile === ghostTile,
+      preview: Boolean(preview || edit) || tile === ghostTile,
       ghost: tile === ghostTile,
       alpha: Math.min(1, Math.max(0, alpha)),
       appearance
@@ -1586,6 +1588,8 @@ function releaseRenderer(renderer, state) {
   state.previewMeshes.clear();
   state.staticBatches.clear();
   state.previewBatches.clear();
+  if (state.modelsWrapper && renderer.setModels === state.modelsWrapper) restoreOwnMethod(renderer, "setModels", state.modelsDescriptor);
+  if (state.tokensWrapper && renderer.setTokens === state.tokensWrapper) restoreOwnMethod(renderer, "setTokens", state.tokensDescriptor);
   if (renderer._drawAreas === state.drawWrapper) restoreOwnMethod(renderer, "_drawAreas", state.originalDrawDescriptor);
   if (state.standeeLayoutWrapper && renderer._standeeLayout === state.standeeLayoutWrapper) restoreOwnMethod(renderer, "_standeeLayout", state.standeeLayoutDescriptor);
   if (state.lightWrapper && renderer._light === state.lightWrapper) restoreOwnMethod(renderer, "_light", state.lightDescriptor);
@@ -1687,6 +1691,26 @@ export function installDioramaAdapter(view) {
   installShadowHooks(renderer, state, view);
   installRayPicker(view, state);
   if (typeof state.originalDestroy === "function") renderer.destroy = destroyWrapper;
+  // Rutz 每帧重新收集模型，倾角参与原生几何和阴影缓存的更新。
+  const setModels = renderer.setModels;
+  if (typeof setModels === "function") {
+    // Rutz 先提交模型，再提交本帧立牌。切换摆放方式时只在对应绘制列表中出现一次。
+    const boards = [];
+    const setTokens = renderer.setTokens;
+    if (typeof setTokens === "function") {
+      state.tokensDescriptor = Object.getOwnPropertyDescriptor(renderer, "setTokens");
+      state.tokensWrapper = function (tokens, ...rest) {
+        return setTokens.call(this, boards.length ? tokens.concat(boards) : tokens, ...rest);
+      };
+      renderer.setTokens = state.tokensWrapper;
+    }
+    state.modelsDescriptor = Object.getOwnPropertyDescriptor(renderer, "setModels");
+    state.modelsWrapper = function (models, ...rest) {
+      boards.length = 0;
+      return setModels.call(this, previewMenuModels(models, boards), ...rest);
+    };
+    renderer.setModels = state.modelsWrapper;
+  }
   rendererStates.set(renderer, state);
   installTileApiPicker(view);
   installToolbarButton(view);

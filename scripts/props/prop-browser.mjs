@@ -708,10 +708,16 @@ export async function attachChimneySmoke(tile) {
 
 function configurePropTileConfig(application, element) {
   if (application?.constructor?.name !== "TileConfig" || application.document?.documentName !== "Tile") return;
-  if (!checkRutzCompatibility().compatible) return;
-  const document = application.document;
   const root = element instanceof HTMLElement ? element : element?.[0] ?? application.element;
   if (!root) return;
+  // Rutz 在 setup 阶段才注册此渲染钩子，因此它会在本回调之后插入字段。
+  // 微任务等本轮所有渲染钩子执行完再修正，确保隐藏字段的默认值也能通过原生校验。
+  queueMicrotask(() => {
+    const deckThickness = root.querySelector(`input[name="flags.${RUTZ_MODULE_ID}.deckThick"]`);
+    deckThickness?.setAttribute("step", "any");
+  });
+  if (!checkRutzCompatibility().compatible) return;
+  const document = application.document;
   const windowRoot = application.element instanceof HTMLElement ? application.element : root.closest?.(".application, .window-app") ?? root;
   const managedProp = Boolean(readAppearance(document));
   const emitter = emitterKind(document);
@@ -937,7 +943,7 @@ function appClass() {
         appearanceEditHint: preset?.effect === "smoke"
           ? "单击炉火铁匠铺让烟从烟囱口冒出。Shift + 单击模型顶面可独立摆放。"
           : preset?.effect || (!preset && emitterKind(selectedTile)) ? "拖动可设置粒子范围，Shift + 单击可放在模型顶面。参数在图块设置中调整。" : preset?.glbAsset
-          ? "Shift + 左键单击模型顶面可叠放。摆放后在「图块设置」调整模型，在「摆放方式」调色。"
+          ? "单击自动叠放，Shift 强制贴地。双击已摆放的模型可调角度和颜色。"
           : nativeSelection ? "在「图块设置」调整模型，在「摆放方式」调色。" : "",
         customPresets: presets.filter((entry) => entry.kind === "custom").map((entry) => ({
           ...entry, selected: entry.key === this.selectedPresetKey, appearance: normalizeAppearance(entry.appearance)
@@ -1339,14 +1345,14 @@ function armTilePlacement(view, preset, appearance) {
   const fixedModel = preset.glbAsset ?? null;
   const clickInstruction = preset.effect === "smoke" ? "单击炉火铁匠铺可直接附着到烟囱，拖动可独立摆放" : fixedModel
     ? `单击按模型默认尺寸 ${fixedModel.dimensions.width} × ${fixedModel.dimensions.depth} 格摆放`
-    : `直接单击按预设占地 ${clickFootprint} 格，拖动可自定范围`;
+    : `单击按预设占地 ${clickFootprint} 格摆放${preset.effect ? "，拖动可自定范围" : ""}`;
   const state = { view, sceneId, levelId, preset, cleanup: null, mapWaitNotified: false, drag: null, rangeElement: null };
   const banner = document.createElement("div");
   banner.className = "xjzl-prop-placement";
   const message = document.createElement("span");
-  const instruction = "摆放「"+preset.name+"」："+clickInstruction+"。Shift + 左键单击模型顶面可叠放。";
+  const instruction = `摆放「${preset.name}」：${clickInstruction}。${preset.effect ? "Shift + 单击模型顶面可叠放。" : "自动叠放，按住 Shift 强制贴地。"}`;
   message.textContent = placementMapIsReady(view, sceneId, levelId, canvas.scene)
-    ? instruction : "等待 Rutz 加载当前楼层地图；地图就绪后再点击或拖动地面范围。";
+    ? instruction : "等待 Rutz 加载当前楼层地图；地图就绪后再单击摆放。";
   const cancel = document.createElement("button");
   cancel.type = "button";
   cancel.textContent = "取消";
@@ -1404,10 +1410,18 @@ function armTilePlacement(view, preset, appearance) {
     showGhost(null);
   };
   const pickSurface = event => {
+    if (view.renderer?.opts?.models === "off" && !surfacePicker) return null;
     const dims = fixedModel?.dimensions;
     const surface = surfacePicker ? surfacePicker(view, event, preset)
       : api?.surfaceSpot?.(event, dims ? { w: dims.width, h: dims.depth, rot: 0 } : null);
     return surface && [surface.x, surface.y, surface.liftFt].every(Number.isFinite) ? surface : null;
+  };
+  // 普通道具优先落在朝上的表面，Shift 穿过模型和立牌拾取地形。
+  const resolveSpot = event => {
+    const surface = (preset.effect ? event.shiftKey : !event.shiftKey) ? pickSurface(event) : null;
+    const hit = surface || (preset.effect && event.shiftKey) ? null
+      : (preset.effect ? pickPlacementStart : pickPlacementGround)(view, event.clientX, event.clientY);
+    return { surface, hit };
   };
   // Rutz 拾取使用最近一次绘制的镜头。键盘平移和缩放不会产生 pointermove。
   const watchCamera = () => {
@@ -1437,8 +1451,7 @@ function armTilePlacement(view, preset, appearance) {
         || !placementMapIsReady(view, sceneId, levelId, canvas.scene)) return clearPreview();
     trackPointer(event);
     try {
-      const surface = event.shiftKey ? pickSurface(event) : null;
-      const hit = event.shiftKey ? null : pickPlacementStart(view, event.clientX, event.clientY);
+      const { surface, hit } = resolveSpot(event);
       showGhost(placementBounds(preset, hit, hit, false, surface), surface);
     } catch (error) {
       clearPreview();
@@ -1505,7 +1518,7 @@ function armTilePlacement(view, preset, appearance) {
     }
     if (!placementMapIsReady(view, state.sceneId, state.levelId, canvas.scene)) {
       clearPreview();
-      message.textContent = `等待 Rutz 加载当前楼层地图；地图就绪后再点击或拖动地面范围。`;
+      message.textContent = `等待 Rutz 加载当前楼层地图；地图就绪后再单击摆放。`;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!state.mapWaitNotified) {
@@ -1517,23 +1530,22 @@ function armTilePlacement(view, preset, appearance) {
     // 摆放期间的画布指针手势均由本监听消费，避免无效命中继续触发 XJZL/Rutz 原生手势。
     event.preventDefault();
     event.stopImmediatePropagation();
-    const hit = event.shiftKey ? null : pickPlacementStart(view, event.clientX, event.clientY);
     let chimney = null;
-    let surface = null;
-    if (event.shiftKey) {
-      try {
-        surface = pickSurface(event);
-      } catch (error) {
-        clearPreview();
-        notifyError("模型表面拾取失败，可松开 Shift 在地面摆放。", error);
-        return;
-      }
-      if (!surface) {
-        clearPreview();
-        ui.notifications.warn("请按住 Shift 单击模型的朝上表面，或松开 Shift 在地面摆放。");
-        return;
-      }
-    } else if (preset.effect === "smoke" && view.renderer?.opts?.models !== "off") {
+    let spot;
+    try {
+      spot = resolveSpot(event);
+    } catch (error) {
+      clearPreview();
+      notifyError("摆放位置拾取失败。", error);
+      return;
+    }
+    const { surface, hit } = spot;
+    if (preset.effect && event.shiftKey && !surface) {
+      clearPreview();
+      ui.notifications.warn("请单击模型顶面，或松开 Shift 在地面摆放。");
+      return;
+    }
+    if (!event.shiftKey && preset.effect === "smoke" && view.renderer?.opts?.models !== "off") {
       try {
         const model = placementPicker?.(view, event);
         const tile = model && canvas.scene.tiles?.get?.(model.id);
@@ -1546,7 +1558,7 @@ function armTilePlacement(view, preset, appearance) {
     const start = chimney || surface ? pickPlacementGround(view, event.clientX, event.clientY) : hit;
     if (!chimney && !surface && start?.type !== "cell") {
       clearPreview();
-      ui.notifications.warn("请在地面格子上开始摆放；按住左键拖动可设置占地，按 Escape 可取消。");
+      ui.notifications.warn("请在地形或模型顶面单击，按 Escape 可取消。");
       return;
     }
     trackPointer(event);
@@ -1568,7 +1580,7 @@ function armTilePlacement(view, preset, appearance) {
     const bounds = placementBounds(preset, start, start, false, surface);
     showGhost(bounds, surface);
     if (chimney) message.textContent = "松开后为铁匠铺烟囱添加青烟，拖动则改为地面范围。";
-    else if (surface) message.textContent = "松开后按模型表面标高摆放，拖动则改为地面范围。";
+    else if (surface) message.textContent = "松开后按模型表面标高摆放。";
     else updatePlacementRangePreview(state, bounds);
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("pointercancel", onPointerCancel, true);
@@ -1589,6 +1601,7 @@ function armTilePlacement(view, preset, appearance) {
     }
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (!preset.effect) return;
     if (!state.drag.moved && Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) <= 6) return;
     state.drag.moved = true;
     trackPointer(event);
@@ -1603,10 +1616,6 @@ function armTilePlacement(view, preset, appearance) {
     }
     showGhost(bounds);
     updatePlacementRangePreview(state, bounds);
-    if (fixedModel) {
-      message.textContent = `固定模型将在当前格按默认尺寸摆放；松开后打开原生图块配置。`;
-      return;
-    }
     message.textContent = `占地范围：${bounds.width} × ${bounds.height} 格；松开鼠标打开原生图块配置。`;
   };
   const onPointerUp = async (event) => {
@@ -1621,11 +1630,11 @@ function armTilePlacement(view, preset, appearance) {
     if (!placementMapIsReady(view, state.sceneId, state.levelId, canvas.scene)) {
       state.drag = null;
       clearPreview();
-      message.textContent = "等待 Rutz 加载当前楼层地图；地图就绪后再点击或拖动地面范围。";
+      message.textContent = "等待 Rutz 加载当前楼层地图；地图就绪后再单击摆放。";
       ui.notifications.warn("Rutz 当前楼层地图尚未就绪，已取消这次范围选择；加载完成后请重新操作。");
       return;
     }
-    const moved = state.drag.moved || Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) > 6;
+    const moved = Boolean(preset.effect) && (state.drag.moved || Math.hypot(event.clientX - state.drag.startX, event.clientY - state.drag.startY) > 6);
     const chimney = state.drag.chimney;
     if (!moved && chimney) {
       cleanup();
@@ -1696,6 +1705,242 @@ export function cancelPropPlacement(view = null) {
   placementState.cleanup();
 }
 
+let menuPreview = null;
+
+/** 仅向当前场景提供菜单草稿，不改动 Tile 文档。 */
+export function tileMenuPreview(id) {
+  return menuPreview && menuPreview.scene === canvas.scene ? menuPreview.values.get(id) : null;
+}
+
+/** 仅替换当前场景的渲染输入，保留 Rutz 每帧提供的位移、调色和其他模型数据。 */
+export function previewMenuModels(models, boards = []) {
+  if (!menuPreview || menuPreview.scene !== canvas.scene) return models;
+  const result = [];
+  const candidates = [...models];
+  const size = Number(canvas.dimensions?.size);
+  const api = game.modules?.get?.(RUTZ_MODULE_ID)?.api;
+  const renderer = api?.view?.renderer;
+  const floorValue = api?.viewFloor?.(canvas.scene)?.bottom;
+  const floor = Number.isFinite(floorValue) ? floorValue : 0;
+  const ftPer = Number(renderer?.opts?.ftPerLevel) || 5;
+  const step = Number(renderer?.opts?.heightStep) || 1;
+  const sceneFlags = canvas.scene?.flags?.[RUTZ_MODULE_ID] ?? {};
+  let modelsEnabled = true;
+  try { modelsEnabled = game.settings.get(RUTZ_MODULE_ID, "models") !== "off"; } catch { /* Rutz 默认开启模型 */ }
+
+  // Only 2D GLBs are omitted from Rutz's model list by design. Match its scene, floor and visibility filters before
+  // creating a temporary base record. Every placement mode then follows the same conversion path below.
+  for (const [id, edit] of menuPreview.values) {
+    const { tile, mode, hidden, show } = edit;
+    const flags = tile.flags?.[RUTZ_MODULE_ID];
+    if (!flags?.model || flags.tileMode !== "model" || flags.show !== "2d" || hidden
+      || candidates.some(model => model.id === id) || !modelsEnabled
+      || sceneFlags.viewTiles === "none" || (!sceneFlags.viewTiles && sceneFlags.hideTiles)
+      || (tile.hidden && !game.user?.isGM) || Number(tile.alpha ?? 1) <= .02 || !(size > 0)) continue;
+    const levels = tile.levels;
+    const levelCount = canvas.scene?.levels?.size ?? 0;
+    const levelId = api?.viewFloor?.(canvas.scene)?.levelId ?? canvas.level?.id;
+    const levelCountForTile = levels?.size ?? levels?.length ?? 0;
+    if (levelCount >= 2 && levelId && levelCountForTile
+      && !(typeof levels.has === "function" ? levels.has(levelId) : Array.from(levels).includes(levelId))) continue;
+    if (show !== "3d" && canvas.tiles?.get?.(id)?.visible === false) continue;
+    const x0 = Math.floor(Number(canvas.dimensions.sceneX) / size + 1e-6) * size;
+    const z0 = Math.floor(Number(canvas.dimensions.sceneY) / size + 1e-6) * size;
+    const anchorX = Number(tile.anchorX ?? tile.texture?.anchorX ?? .5);
+    const anchorY = Number(tile.anchorY ?? tile.texture?.anchorY ?? .5);
+    const angle = (Number(tile.rotation) || 0) * Math.PI / 180;
+    const dx = (.5 - anchorX) * tile.width, dy = (.5 - anchorY) * tile.height;
+    const cx = tile.x + dx * Math.cos(angle) - dy * Math.sin(angle);
+    const cy = tile.y + dx * Math.sin(angle) + dy * Math.cos(angle);
+    const x = (cx - x0) / size, z = (cy - z0) / size;
+    if (renderer?._visActive?.()
+      && Math.max(renderer.visAt(x, z), renderer.visAt(x - .3, z - .3), renderer.visAt(x + .3, z + .3)) < .35
+      && (renderer.memAt?.(x, z) ?? 0) < .4) continue;
+    candidates.push({
+      id, src: flags.model, x, z, w: Math.abs(tile.width) / size, h: Math.abs(tile.height) / size,
+      rot: Number(tile.rotation) || 0, alpha: Number(tile.alpha ?? 1),
+      lift: Math.max(0, Number(tile.elevation) - floor) / ftPer * step,
+      free: flags.freeHeight === true,
+      roll: Number(flags.roll) || 0,
+      tilt: flags.tilt ? [Number(flags.tilt.x) || 0, Number(flags.tilt.z) || 0] : null,
+      tint: null, look: flags.look ?? null, skin: flags.skin ?? null,
+      tall: Number(flags.tall) > 0 ? Number(flags.tall) : 1
+    });
+  }
+  for (const model of candidates) {
+    const edit = tileMenuPreview(model.id);
+    if (!edit) { result.push(model); continue; }
+    if (edit.hidden) continue;
+    const { tile, scale, mode, spin } = edit;
+    const rot = edit.rotation ?? model.rot;
+    const w = edit.width ?? model.w * scale, h = edit.height ?? model.h * scale;
+    const next = { ...model, w, h, rot, tilt: edit.tilt ?? model.tilt };
+    if (mode === "model" || !tile.texture?.src) { result.push(next); continue; }
+    const { src, scaleX = 1, scaleY = 1 } = tile.texture;
+    const width = w * Math.abs(scaleX), height = h * Math.abs(scaleY);
+    if (mode === "panel" || mode === "upright") {
+      const panel = mode === "panel";
+      const turns = (spin + (panel ? 0 : Math.round(rot / 90)) + 4) % 4;
+      boards.push({
+        id: "tile:" + model.id, prop: true, src, name: "", label: "", play: true,
+        x: model.x, z: model.z, w: Math.max(.5, Math.min(width, height)), mapW: w, mapH: h,
+        mapRot: rot, panel: panel ? rot * Math.PI / 180 : null, propTurns: turns,
+        propH: turns % 2 ? width : height, flip: scaleX < 0, lift: model.lift,
+        alpha: model.alpha, tint: model.tint, color: [0, 0, 0], targets: [], targetBy: [],
+        center: !panel && tile.flags[RUTZ_MODULE_ID].standCenter, free: model.free
+      });
+      continue;
+    }
+    // 平铺图由 Rutz 持久合成到地图，编辑时用薄贴片预览，避免重烘整张地图。
+    if (!mode && tile.elevation >= (canvas.level?.elevation?.top ?? Infinity)) continue;
+    const deck = mode === "deck";
+    const thick = deck ? Math.min(2, Math.max(.02, Number(tile.flags[RUTZ_MODULE_ID].deckThick) || .15)) : .002;
+    const flip = (scaleX < 0 ? "x" : "") + (scaleY < 0 ? "y" : "");
+    result.push({ id: model.id, src: "deck:" + (flip ? "~" + flip + "|" : "") + src,
+      x: model.x, z: model.z, w: width, h: height, rot, deck: true, thick, free: deck,
+      lift: deck ? ((Number(tile.elevation) - floor) / ftPer) * step - thick : 0, alpha: model.alpha, tint: model.tint });
+  }
+  return result;
+}
+
+/** 同步 Rutz 菜单的尺寸、方向与显示方式，为 GLB 补充倾角编辑。 */
+function configurePropMenuPreview(tiles) {
+  const tile = tiles[0];
+  const flags = tile?.flags?.[RUTZ_MODULE_ID] ?? {};
+  const hasModel = flags?.tileMode === "model" && flags.model;
+  if (!game.user?.isGM || (!hasModel && !readAppearance(tile))) return;
+  const previous = document.querySelector(".rdio-tiledrop");
+  // Rutz 在 window 捕获阶段拦截 Enter，必须先登记，等菜单实际关闭再保存。
+  const controller = new AbortController();
+  let panel;
+  let confirmed = false;
+  window.addEventListener("keydown", event => {
+    if (panel?.isConnected && !event.defaultPrevented) confirmed = event.key === "Enter";
+  }, { capture: true, signal: controller.signal });
+  queueMicrotask(() => {
+    panel = document.querySelector(".rdio-tiledrop");
+    const turns = panel?.querySelector(".turns");
+    const apply = panel?.querySelector('[data-a="go"]');
+    if (!turns || !apply || panel === previous) {
+      controller.abort();
+      return;
+    }
+    const yaw = turns.querySelector?.(".deg input");
+    const controls = document.createElement("div");
+    controls.hidden = !hasModel;
+    turns.after(controls);
+    const normalize = value => Math.round((((value % 360) + 540) % 360 - 180) * 10) / 10;
+    const angles = data => ({
+      x: Number(data.tilt?.x) || 0,
+      z: data.tilt ? Number(data.tilt.z) || 0 : Math.round((Number(data.roll) || 0) / 90) * 90
+    });
+    const initial = angles(flags);
+    const inputs = {};
+    for (const [axis, label] of [["x", "前后倾斜"], ["z", "侧向旋转"]]) {
+      const row = document.createElement("div");
+      row.className = "turns";
+      row.innerHTML = `<span>${label}</span>
+        <button type="button" title="减少 15°">−</button>
+        <button type="button" title="归零">0°</button>
+        <button type="button" title="增加 15°">+</button>
+        <label class="deg"><input type="number" aria-label="${label}" step="any">°</label>`;
+      const input = inputs[axis] = row.querySelector("input");
+      input.value = String(normalize(initial[axis]));
+      input.addEventListener("input", () => preview());
+      row.querySelectorAll("button").forEach((button, index) => {
+        button.addEventListener("click", event => {
+          event.stopPropagation();
+          input.value = String(index === 1 ? 0 : normalize(Number(input.value) + (index - 1) * 15));
+          preview();
+        });
+      });
+      controls.append(row);
+    }
+    let mode = hasModel ? "model" : MANAGED_RUTZ_TILE_MODE, spin = Number(flags.picTurns) || 0;
+    let rotation, scale = 1, show = flags.show || (flags.tileMode ? "both" : "2d"), hidden = show === "2d";
+    const longSide = Math.max(Math.abs(tile.width), Math.abs(tile.height)) / canvas.dimensions?.size;
+    yaw?.addEventListener("input", () => {
+      if (Number.isFinite(yaw.valueAsNumber)) rotation = yaw.valueAsNumber;
+      preview();
+    });
+    panel.addEventListener("click", event => {
+      const data = event.target.closest?.("button")?.dataset;
+      if (!data) return;
+      if (data.r !== undefined) rotation = Number(data.r);
+      else if (data.m !== undefined && hasModel) mode = data.m;
+      else if (data.v !== undefined) { show = data.v; hidden = show === "2d"; }
+      else if (data.s !== undefined) spin = (spin + Number(data.s) + 4) % 4;
+      else if (data.z !== undefined && tiles.length === 1 && longSide > 0) {
+        // 原生尺寸标签只显示两位小数，用长边步进计算，避免窄边反复缩放后失真。
+        const direction = Number(data.z);
+        const length = longSide * scale;
+        const unit = length + .01 * direction < 2 ? .5 : 1;
+        scale = Math.min(60, Math.max(.5, (Math.round(length / unit) + direction) * unit)) / longSide;
+      } else return;
+      controls.hidden = mode !== "model";
+      preview();
+    });
+    const overflow = panel.getBoundingClientRect().bottom - window.innerHeight + 8;
+    if (overflow > 0) panel.style.top = Math.max(8, panel.offsetTop - overflow) + "px";
+
+    // 原菜单的返回值不包含倾角。多选时仅同步改过的轴，保留各模型另一轴的角度。
+    const readTilts = () => {
+      const values = new Map();
+      if (controls.hidden || canvas.scene !== tile.parent) return values;
+      const changes = {};
+      for (const [axis, input] of Object.entries(inputs)) {
+        if (!Number.isFinite(input.valueAsNumber)) continue;
+        const value = normalize(input.valueAsNumber);
+        if (value !== normalize(initial[axis])) changes[axis] = value;
+      }
+      if (!Object.keys(changes).length) return values;
+      for (const t of tiles) {
+        const data = t.flags?.[RUTZ_MODULE_ID];
+        if (data?.model) values.set(t.id, { ...angles(data), ...changes });
+      }
+      return values;
+    };
+    const draft = { scene: tile.parent, values: new Map() };
+    const preview = () => {
+      draft.values.clear();
+      const tilts = readTilts();
+      for (const target of tiles) {
+        const tilt = tilts.get(target.id);
+        const turned = rotation != null && normalize(rotation) !== normalize(tile.rotation ?? 0);
+        const sourceSize = Number(canvas.dimensions?.size) || 1;
+        draft.values.set(target.id, { tile: target, mode, spin, show, hidden, scale,
+          width: Math.abs(target.width) / sourceSize * scale,
+          height: Math.abs(target.height) / sourceSize * scale,
+          rotation: turned ? rotation : undefined, tilt: tilt && [tilt.x, tilt.z] });
+      }
+      menuPreview = draft;
+    };
+    const finish = async () => {
+      try {
+        if (!confirmed) return;
+        const updates = Array.from(readTilts(), ([_id, tilt]) => ({
+          _id, [`flags.${RUTZ_MODULE_ID}.tilt`]: tilt
+        }));
+        if (updates.length) await tile.parent.updateEmbeddedDocuments("Tile", updates);
+      } catch (error) {
+        notifyError("模型倾角保存失败。", error);
+      } finally {
+        // 等写入完成再撤下预览，避免闪回旧角度或清除新菜单的草稿。
+        if (menuPreview === draft) menuPreview = null;
+      }
+    };
+    // 按钮事件与 Rutz 面板的冒泡回调之间可能执行微任务，以实际移除菜单为准。
+    apply.addEventListener("click", () => { confirmed = true; });
+    const observer = new MutationObserver(() => {
+      if (panel.isConnected) return;
+      observer.disconnect();
+      controller.abort();
+      void finish();
+    });
+    observer.observe(panel.parentElement, { childList: true });
+  });
+}
+
 let surfacePicker, placementPicker;
 
 /** 注册预设与图块配置，由适配层提供跨模型的表面拾取。 */
@@ -1703,6 +1948,7 @@ export function installPropBrowser(pickSurface, pickHit) {
   placementPicker = pickHit;
   surfacePicker = pickSurface;
   Hooks.on("renderTileConfig", configurePropTileConfig);
+  Hooks.on("rutzDioramaTileMenu", configurePropMenuPreview);
   // preUpdateTile 将 false 视为取消信号；这里仅执行模式修正，不透传辅助函数结果。
   Hooks.on("preUpdateTile", (tile, updateData) => {
     enforceManagedPropTileMode(tile, updateData);

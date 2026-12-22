@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { previewMenuModels } from "../scripts/props/prop-browser.mjs";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -33,6 +34,115 @@ async function withGlobalsAsync(values, callback) {
     }
   }
 }
+
+test("模型菜单在确认后等待原生关闭再保存倾角，重新打开保留角度，取消不写入", async () => {
+  const hooks = new Map();
+  const flags = { tileMode: "model", model: "test.glb", show: "2d", roll: 90 };
+  let panel, removed, writes = 0;
+  const scene = {
+    async updateEmbeddedDocuments(type, updates) {
+      writes++;
+      flags.tilt = updates[0][`flags.${RUTZ_MODULE_ID}.tilt`];
+    }
+  };
+  const tile = { id: "model", parent: scene, x: 100, y: 200, elevation: -15, width: 150, height: 75, texture: { src: "top.png" }, flags: { [RUTZ_MODULE_ID]: flags } };
+  const inputs = [];
+  const win = new EventTarget();
+  win.innerHeight = 900;
+  await withGlobalsAsync({
+    Hooks: { on: (key, fn) => hooks.set(key, fn), once() {} },
+    game: { user: { isGM: true }, modules: { get: id => id === RUTZ_MODULE_ID ? { api: { viewFloor: () => ({ bottom: -10, levelId: "current" }) } } : null } },
+    canvas: { scene: Object.assign(scene, { levels: { size: 2 } }), level: { id: "current", elevation: { bottom: -10 } }, tiles: { get: () => ({ visible: false }) },
+      dimensions: { size: 100, sceneX: 30, sceneY: -20 } }, window: win,
+    MutationObserver: class {
+      constructor(fn) { removed = fn; }
+      observe() {}
+      disconnect() {}
+    },
+    document: {
+      querySelector: () => panel,
+      createElement: () => ({
+        append() {}, querySelectorAll: () => [],
+        querySelector() {
+          const input = new EventTarget();
+          Object.defineProperty(input, "valueAsNumber", { get() { return Number(this.value); } });
+          inputs.push(input);
+          return input;
+        }
+      })
+    }
+  }, async () => {
+    installPropBrowser();
+    for (const action of ["apply", "Enter", "Escape"]) {
+      inputs.length = 0;
+      hooks.get("rutzDioramaTileMenu")([tile]);
+      const apply = new EventTarget();
+      panel = Object.assign(new EventTarget(), {
+        isConnected: true, getBoundingClientRect: () => ({ bottom: 400 }),
+        querySelector: selector => selector.includes("go") ? apply : { after() {} }
+      });
+      await Promise.resolve();
+      assert.equal(inputs[0].value, action === "apply" ? "0" : "30");
+      inputs[0].value = action === "Escape" ? "90" : "30";
+      inputs[1].value = action === "apply" ? "0" : "-15";
+      const before = writes;
+      const models = [{ id: tile.id, tilt: null, w: 1.5, h: .75, rot: 0, lift: 0 }, { id: "other" }];
+      const click = dataset => {
+        panel.closest = () => ({ dataset });
+        panel.dispatchEvent(new Event("click"));
+      };
+      click({ z: "1" });
+      click({ r: "90" });
+      click({ v: "2d" });
+      assert.deepEqual(previewMenuModels(models), [models[1]]);
+      click({ v: "3d" });
+      const enabledOnly3d = previewMenuModels([models[1]]);
+      assert.equal(enabledOnly3d.length, 2);
+      assert.equal(enabledOnly3d[1].src, "test.glb");
+      assert.deepEqual([enabledOnly3d[1].x, enabledOnly3d[1].z], [1, 3],
+        "补建模型使用 Rutz 对齐后的地图原点");
+      assert.equal(enabledOnly3d[1].roll, 90, "补建时保留旧版侧转角");
+      click({ v: "2d" });
+      click({ v: "both" });
+      canvas.tiles.get = () => ({ visible: true });
+      click({ v: "both" });
+      click({ m: "panel" });
+      const boards = [];
+      assert.deepEqual(previewMenuModels(models, boards), [models[1]]);
+      assert.equal(boards[0].panel, Math.PI / 2);
+      click({ m: "deck" });
+      const deckPreview = previewMenuModels([models[1]]).find(model => model.id === tile.id);
+      assert.equal(deckPreview.src, "deck:top.png");
+      assert.equal(deckPreview.lift, -1.15, "平台标高保留当前楼层以下的负高度");
+      tile.levels = new Set(["another"]);
+      assert.deepEqual(previewMenuModels([models[1]]), [models[1]], "其他楼层的 GLB 不会补入当前预览");
+      tile.levels = new Set(["current"]);
+      click({ m: "model" });
+      inputs[0].dispatchEvent(new Event("input"));
+      const rendered = previewMenuModels([models[1]]);
+      assert.deepEqual([rendered[1].w, rendered[1].h, rendered[1].rot], [2, 1, 90]);
+      const existingRendered = previewMenuModels(models);
+      assert.deepEqual([existingRendered[0].w, existingRendered[0].h, existingRendered[0].rot], [2, 1, 90]);
+      assert.equal(previewMenuModels([{ ...models[0], w: 2, h: 1 }, models[1]])[0].w, 2,
+        "原生菜单保存尺寸期间按目标宽高预览，不重复缩放");
+      assert.deepEqual(rendered[1].tilt, [action === "Escape" ? 90 : 30, action === "apply" ? 0 : -15]);
+      assert.equal(rendered[0], models[1]);
+      assert.equal(models[0].tilt, null);
+      assert.equal(writes, before);
+      if (action === "apply") apply.dispatchEvent(new Event("click"));
+      else win.dispatchEvent(Object.assign(new Event("keydown"), { key: action }));
+      // 浏览器可在按钮监听器结束、原生面板收到冒泡事件之前执行微任务。
+      await Promise.resolve();
+      assert.equal(writes, before);
+      panel.isConnected = false;
+      removed();
+      await Promise.resolve();
+      assert.equal(previewMenuModels(models), models);
+      assert.equal(writes, before + Number(action !== "Escape"));
+    }
+    assert.deepEqual(flags.tilt, { x: 30, z: -15 });
+  });
+});
 
 test("立体道具关闭和最小化时，Foundry 的行内尺寸应能覆盖窗口上限", () => {
   const css = readFileSync(new URL("../styles/prop-browser.css", import.meta.url), "utf8");
@@ -239,8 +349,13 @@ test("Rutz 3.0 渲染程序化道具 TileConfig 时不写入旧文档", async ()
   };
   let domMutations = 0;
   class FakeElement {
+    querySelector(selector) {
+      if (selector === ".xjzl-tile-effects") return this.effects;
+      return selector === 'input[name="flags.rutz-diorama.deckThick"]' ? this.deck : null;
+    }
     constructor() {
       this.classList = { add() { domMutations++; } };
+      this.effects = {};
       this.style = {};
     }
   }
@@ -271,6 +386,9 @@ test("Rutz 3.0 渲染程序化道具 TileConfig 时不写入旧文档", async ()
     installPropBrowser();
     const config = new TileConfig();
     for (const callback of hookMap.get("renderTileConfig") ?? []) callback(config, config.element);
+    config.element.deck = { step: "0.05", setAttribute(key, value) { this[key] = value; } };
+    await Promise.resolve();
+    assert.equal(config.element.deck.step, "any");
     assert.equal(domMutations, 1, "3.0 下受管 TileConfig 添加本模组样式标记");
     assert.equal(scheduledFrames.length, 1, "表单显示调整延后到渲染帧执行");
 
@@ -833,11 +951,11 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
     groundHitAt = () => ({ type: "cell", col: 3, row: 5 });
     await windowListeners.get("pointermove")(pointerEvent("pointermove", 90, 100));
-    assert.deepEqual(ghostBounds(), [300, 450, 200, 300]);
+    assert.deepEqual(ghostBounds(), [350, 400, 300, 200]);
     groundHitAt = originalHit;
     view.renderer._lastCam = { vp: [1, 1] };
     cameraFrame();
-    assert.deepEqual(ghostBounds(), [350, 450, 300, 300]);
+    assert.deepEqual(ghostBounds(), [350, 400, 300, 200]);
     const rangeElement = domElements.filter((entry) => entry.className === "xjzl-prop-placement-range").at(-1);
     assert.equal(rangeElement.hidden, false);
     assert.match(rangeElement.style.clipPath, /^polygon\(/);
@@ -845,15 +963,12 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(placementGhostTile(view), null);
     assert.equal(windowListeners.has("pointermove"), false);
     assert.equal(previewData.width, 300);
-    assert.equal(previewData.height, 300);
+    assert.equal(previewData.height, 200);
     assert.equal(previewData.x, 350);
-    assert.equal(previewData.y, 450);
+    assert.equal(previewData.y, 400);
     assert.deepEqual(previewData.levels, ["level-1"]);
-    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 3);
-    assert.ok(groundPickOptions.filter((options) => options.tokens === false)
-      .every((options) => options.tokens === false && options.doors === false));
-    assert.ok(groundPickOptions.filter((options) => options.tokenFootprintFallback === false)
-      .every((options) => options.doors === false), "摆放起点仍走 Rutz 原生命中并跳过脚底回退");
+    assert.ok(groundPickOptions.some(options => options.tokens === false && options.doors === false));
+    const beforeClick = groundPickOptions.length;
     assert.equal(windowListeners.has("pointerdown"), false);
 
     controls.enabled.checked = true;
@@ -870,21 +985,28 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
     assert.equal(previewData.flags[MODULE_ID]._managedRutzDisplay.managedValue, "3d");
     assert.equal(previewData.x, 350);
     assert.equal(previewData.y, 400);
-    assert.equal(groundPickOptions.filter((options) => options.tokens === false).length, 3);
+    assert.equal(groundPickOptions.length, beforeClick + 1);
 
     assert.equal(openPropBrowser(view), true);
     game.modules.get(RUTZ_MODULE_ID).api.surfaceSpot = () => ({ x:123, y:284, liftFt:7.5 });
     const floor = previewData.elevation;
     await app.place();
     await windowListeners.get("pointermove")(pointerEvent("pointermove", 40, 60));
-    claimedKeyHandler({ type: "keydown", key: "Shift", shiftKey: true });
     assert.deepEqual(ghostBounds(), [123, 284, 300, 200]);
     assert.equal(placementGhostTile(view).elevation, floor + 7.5);
-    claimedKeyHandler({ type: "keyup", key: "Shift", shiftKey: false });
+    claimedKeyHandler({ type: "keydown", key: "Shift", shiftKey: true });
     assert.deepEqual(ghostBounds(), [350, 400, 300, 200]);
-    await windowListeners.get("pointerdown")({ ...pointerEvent("pointerdown",40,60), shiftKey:true });
+    claimedKeyHandler({ type: "keyup", key: "Shift", shiftKey: false });
+    assert.deepEqual(ghostBounds(), [123, 284, 300, 200]);
+    await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
     await windowListeners.get("pointerup")(pointerEvent("pointerup",40,60));
     assert.deepEqual([previewData.x,previewData.y,previewData.elevation],[123,284,floor+7.5]);
+    assert.equal(openPropBrowser(view), true);
+    await app.place();
+    await windowListeners.get("pointerdown")({ ...pointerEvent("pointerdown",40,60), shiftKey:true });
+    await windowListeners.get("pointerup")(pointerEvent("pointerup",40,60));
+    assert.deepEqual([previewData.x,previewData.y,previewData.elevation],[350,400,floor]);
+    delete game.modules.get(RUTZ_MODULE_ID).api.surfaceSpot;
     assert.equal(openPropBrowser(view), true);
     const browserContext = await app._prepareContext({});
     assert.equal(browserContext.groups.length, 8);
@@ -1047,8 +1169,9 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
         assert.ok(gate.previewModel.endsWith(`/${id}-model.png`));
         assert.match(gate.groups.find(({ selected }) => selected).image, new RegExp(`${id}-model\\.png$`));
       }
+      game.modules.get(RUTZ_MODULE_ID).api.surfaceSpot = () => ({ x:123, y:284, liftFt:7.5 });
       await app.place();
-      await windowListeners.get("pointermove")({ ...pointerEvent("pointermove", 40, 60), shiftKey: true });
+      await windowListeners.get("pointermove")(pointerEvent("pointermove", 40, 60));
       assert.deepEqual([nativeGhost.x, nativeGhost.y, nativeGhost.lift], [123, 284, 7.5]);
       view.renderer.opts = { models: "off" };
       await windowListeners.get("pointerdown")(pointerEvent("pointerdown", 40, 60));
@@ -1059,12 +1182,12 @@ test("面板重复提交锁、置顶和无效摆放点击拦截正确", async ()
       if (drag) {
         const left = range.style.left;
         await windowListeners.get("pointermove")(pointerEvent("pointermove", 90, 100));
-        assert.notEqual(range.style.left, left);
+        assert.equal(range.style.left, left);
         const beforePan = nativeGhost.x;
         groundHitAt = () => ({ type: "cell", col: 5, row: 5 });
         view.renderer._lastCam = { vp: [1, 3] };
         cameraFrame();
-        assert.equal(nativeGhost.x, beforePan + 100);
+        assert.equal(nativeGhost.x, beforePan);
       }
       delete view.renderer.opts;
       const ghost = nativeGhost;
